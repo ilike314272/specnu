@@ -15,6 +15,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import cache
 from .core import profile as P
 from .core import units as U
 from .core.simulate import SimulationError, line_list, truncation
@@ -75,6 +76,7 @@ class Session:
         self.last_fit = None
         self._merge = None                  # token of the latest undo step, if it can grow
         self._cache = (None, None)
+        self._levels: dict = {}             # state -> (key, Levels) last used
         self._state = self._default(model)
         self._data_units = self._state["units"]     # units of every Dataset.x
         self._loaded_x: dict = {}                   # id -> (x, units) before any conversion
@@ -169,7 +171,7 @@ class Session:
                         fresh = self._default(name)
                     except (TypeError, ValueError) as e:
                         raise InputError(str(e), "model") from None
-                    new = fresh | {"title": new["title"]}
+                    new = self._switch(new, fresh)
             if "units" in patch:
                 self._convert(new, patch.pop("units"))
             names = {c.name for c in get_model(new["model"]).constants}
@@ -216,6 +218,18 @@ class Session:
                     raise InputError("Unknown setting.", key)
             self._commit(new, merge)
 
+    @classmethod
+    def _switch(cls, old, fresh):
+        """`fresh` with everything from `old` that the two models share. Assignments are
+        dropped, because they name levels of the old model."""
+        cls._convert(fresh, old["units"])
+        for st in STATES:
+            fresh["constants"][st] |= {k: v for k, v in old["constants"][st].items()
+                                       if k in fresh["constants"][st]}
+            fresh["vary"][st] = [k for k in old["vary"][st] if k in fresh["constants"][st]]
+        fresh["vary"]["te"] = old["vary"]["te"]
+        return fresh | {k: copy.deepcopy(old[k]) for k in ("title", "mode", "te", "params")}
+
     @staticmethod
     def _convert(s, units):
         if not isinstance(units, str) or units not in U.PER_WAVENUMBER:
@@ -241,29 +255,48 @@ class Session:
         c = self._state["constants"][state]
         return np.array([c[k.name] for k in self.model.constants])
 
+    def _solve(self, state, model, constants, jmax) -> Levels:
+        """Levels of one state; moving Te or the temperature does not need new ones."""
+        key = (model, jmax, constants.tobytes())
+        if self._levels.get(state, (None,))[0] != key:
+            self._levels = self._levels | {state: (key, model.levels(constants, jmax))}
+        return self._levels[state][1]
+
     def simulate(self) -> Result:
-        """Levels and lines for the current inputs, cached until something relevant changes."""
+        """Levels and lines for the current inputs, from the cache if they are known."""
         with self._lock:
             s = self._state
             key = json.dumps([s[k] for k in ("model", "units", "mode", "te", "constants")]
                              + [{k: v for k, v in s["params"].items() if k not in _WIDTHS}])
             if self._cache[0] == key:
                 return self._cache[1]
-            m, p, jmax = self.model, s["params"], s["params"]["jmax"]
-            lower = m.levels(self.constants("ground"), jmax)
-            rot = s["mode"] == "rotational"
-            upper = lower if rot else m.levels(self.constants("excited"), jmax)
-            lines = line_list(m, lower, upper, origin=0.0 if rot else s["te"],
-                              temperature=p["temperature"], units=s["units"],
-                              dipole=(p["mu_a"], p["mu_b"], p["mu_c"]), cutoff=p["cutoff"])
-            warn = []
-            t = truncation(lower, p["temperature"], s["units"])
-            if t > 1e-3:
-                warn.append(f"J max is too low: {t:.1%} of the population is in the highest J. "
-                            "Lines are missing and intensities are too high.")
-            if not len(lines):
-                warn.append("No lines. Check the dipole components, Te and the cutoff.")
-            res = Result(lower, upper, lines, warn)
+            m, p, units = self.model, s["params"], s["units"]
+            rot, jmax = s["mode"] == "rotational", p["jmax"]
+            ground = self.constants("ground")
+            excited = None if rot else self.constants("excited")
+            origin = 0.0 if rot else s["te"]
+            dipole = p["mu_a"], p["mu_b"], p["mu_c"]
+
+            def compute():
+                lower = self._solve("ground", m, ground, jmax)
+                upper = lower if rot else self._solve("excited", m, excited, jmax)
+                lines = line_list(m, lower, upper, origin=origin, temperature=p["temperature"],
+                                  units=units, dipole=dipole, cutoff=p["cutoff"])
+                warn = []
+                t = truncation(lower, p["temperature"], units)
+                if t > 1e-3:
+                    warn.append(f"J max is too low: {t:.1%} of the population is in the highest "
+                                "J. Lines are missing and intensities are too high.")
+                if not len(lines):
+                    warn.append("No lines. Check the dipole components, Te and the cutoff.")
+                return Result(lower, upper, lines, warn)
+
+            # Every input of compute() must be in this list.
+            res = cache.default().call(
+                "simulate", [units, rot, origin, ground, excited, jmax, p["temperature"],
+                             dipole, p["cutoff"]],
+                compute, cache.encode_simulation, cache.decode_simulation, code=[m],
+                group=id(self))
             self._cache = (key, res)
             return res
 
@@ -456,10 +489,13 @@ class Session:
                 raise InputError("The inputs changed after this fit. Run it again.", "fit")
             new = copy.deepcopy(self._state)
             for p in result.params:
+                value = p["value"]
+                if p["error"]:      # digits far below the error mean nothing
+                    value = round(value, max(0, 5 - math.floor(math.log10(p["error"]))))
                 if p["state"] == "te":
-                    new["te"] = p["value"]
+                    new["te"] = value
                 else:
-                    new["constants"][p["state"]][p["name"]] = p["value"]
+                    new["constants"][p["state"]][p["name"]] = value
             self._commit(new)
             self.last_fit = None
 

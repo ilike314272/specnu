@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -30,6 +31,22 @@ def _open(path: Path) -> Session:
     return session
 
 
+def _manage_cache(clear) -> int:
+    from . import cache
+    with cache.default() as c:
+        n, s = c.clear() if clear else 0, c.stats()
+    if not s["enabled"]:
+        print("Saving calculations is turned off.")
+        return 0
+    if s["path"]:
+        print(f"Folder: {Path(s['path']).parent}".encode("ascii", "backslashreplace").decode())
+    if clear:
+        print(f"Deleted {n} saved calculation{'s' * (n != 1)}.")
+    print(f"In use: {s['entries'] or 0} saved, {s['file_bytes'] / 1e6:.1f} MB "
+          f"of at most {s['limit'] / 1e6:.0f} MB.")
+    return _fail(s["problem"]) if s["problem"] else 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="specnu", description="Simulate, assign and fit "
                                  "rotationally resolved spectra in your browser.")
@@ -40,8 +57,18 @@ def main(argv=None) -> int:
     ap.add_argument("--host", default="127.0.0.1", metavar="H",
                     help="address to listen on (default: 127.0.0.1, this computer only)")
     ap.add_argument("--no-browser", action="store_true", help="do not open a browser window")
+    ap.add_argument("--no-cache", action="store_true",
+                    help="do not read or save calculations on disk")
+    ap.add_argument("--cache", action="store_true",
+                    help="show where calculations are saved and how much space they use")
+    ap.add_argument("--clear-cache", action="store_true", help="delete all saved calculations")
     ap.add_argument("--version", action="version", version=f"specnu {__version__}")
     args = ap.parse_args(argv)
+
+    if args.no_cache:
+        os.environ["SPECNU_CACHE"] = "0"
+    if args.cache or args.clear_cache:
+        return _manage_cache(args.clear_cache)
 
     session = None
     if args.file is not None:
@@ -57,10 +84,12 @@ def main(argv=None) -> int:
         except KeyboardInterrupt:
             return 130
 
+    from .core.blas import one_thread
     from .server import launch
     try:
-        launch(session, host=args.host, port=args.port, open_browser=not args.no_browser,
-               block=True)
+        with one_thread():          # nothing else runs in this process
+            launch(session, host=args.host, port=args.port, open_browser=not args.no_browser,
+                   block=True)
     except OSError as e:
         return _fail(f"cannot listen on {args.host} port {args.port or '(any)'}: "
                      f"{e.strerror or e}")

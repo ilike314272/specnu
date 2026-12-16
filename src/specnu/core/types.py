@@ -13,7 +13,7 @@ class Levels:
     Levels are stored block by block. Block ``b`` holds levels ``offset[b]:offset[b+1]``,
     and column ``i`` of ``vectors[b]`` is the eigenvector of level ``offset[b] + i``.
     """
-    J: np.ndarray               # (n,) int32
+    J: np.ndarray               # (n,) total angular momentum, may be half-integer
     qn: np.ndarray              # (n, n_qn) int32, e.g. J, Ka, Kc
     energy: np.ndarray          # (n,) float64
     offset: np.ndarray          # (n_blocks + 1,) int64

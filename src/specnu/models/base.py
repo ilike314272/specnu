@@ -35,4 +35,7 @@ class Model(Protocol):
     def derivatives(self, levels: Levels, index: np.ndarray) -> np.ndarray:
         """dE/dC for the given levels, shape (len(index), n_constants)."""
 
+    # Optional: jmax_for(qn) -> int, the smallest jmax containing these levels. Needed only
+    # if the model has no quantum number called "J" that jmax limits directly.
+
     def format_qn(self, qn: np.ndarray) -> str: ...

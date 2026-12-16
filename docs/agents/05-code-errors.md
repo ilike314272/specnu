@@ -22,6 +22,7 @@ tags are defined in the [README](README.md). Severity reflects the effect on the
 | N12 major | Doc:3548-3609 | A singular fit shows a message and continues with garbage | Read | Report rank deficiency and the constants involved |
 | N13 major | Doc:2512-2560 | Always 10 + 10 iterations, no convergence check | Read | Report `converged` |
 | N14 major | Doc:4861 | Microwave `.asn` prints excited constants under ground names | Read | Write by name |
+| N16 major | AsyRotB_Vadim.cpp, `Hamilt` (in `if (fabs(K)<N)`) | The element <N-1, K=-N+2\| H \|N, K=-N> is never set although its mirror at K = +N is. Positions are wrong by up to 0.01 GHz when Ebb - Ecc = -1.57 GHz. The matching Eab element is skipped too | Tested: the old formulas reproduce all 93 lines of the t-butoxy file to 5e-6 GHz, and adding the element gives the exact case (a) energies | Done in `models/spin_rotation.py` |
 | N15 minor | LinHF.cpp, Linear.cpp:305 | Stray `;` after an `if`; division by zero at low J | Audit | Fix if these models are ported |
 
 ## Hangs and crashes

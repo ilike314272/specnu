@@ -5,9 +5,11 @@ rotationally resolved molecular spectra. These documents plan its replacement: a
 cross-platform Python library, `specnu`, that you import and run to open a local
 web UI, in the style of Jupyter or Gradio.
 
-**Status (2026-12-16):** `python -m specnu` works with the pilot model (asymmetric top): simulate,
-load data, assign, fit, save. Not yet: the spin-rotation models and reading `.svw`/`.asn` files.
-Where a plan in 01-06 differs from the code, the code and [07-contracts.md](07-contracts.md) win.
+**Status (2026-12-16):** `python -m specnu` simulates, loads data, assigns, fits and saves, with two
+models: asymmetric top and doublet with spin-rotation. Slow results are cached in SQLite
+(`cache.py`). Not yet: reading `.svw`/`.asn` files, and the other models. User documentation is in
+[../guide.md](../guide.md). Where a plan in 01-06 differs from the code, the code and
+[07-contracts.md](07-contracts.md) win.
 
 ```python
 import specnu as sn

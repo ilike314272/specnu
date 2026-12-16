@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from .core.blas import one_thread
 from .session import MAX_JMAX, STATES, InputError
 
 MAX_ITERATIONS = 100
@@ -177,9 +178,10 @@ class _Problem:
 
         self.jmax, self.index = {}, []
         qns = [self._quantum_numbers([a[k] for a in assignments]) for k in ("lower", "upper")]
-        at = model.qn_names.index("J")
+        needed = getattr(model, "jmax_for", None) or (
+            lambda q: int(q[:, model.qn_names.index("J")].max()))
         for (state, _), qn in zip(self.sides, qns):
-            self.jmax[state] = max(self.jmax.get(state, 0), int(qn[:, at].max()))
+            self.jmax[state] = max(self.jmax.get(state, 0), needed(qn))
         self._cache = {}
         try:
             levels = {s: self._levels(s, self.constants[s]) for s in self.constants}
@@ -282,6 +284,7 @@ class _Linear:
         return self.vt.T @ (s * g / (s * s + damping)) / self.scale
 
 
+@one_thread()
 def fit_lines(model, *, mode, te, constants, vary, assignments, progress=None,
               cancel=None) -> FitResult:
     """Fit the constants in `vary` to the assigned lines. The arguments are not modified.

@@ -102,6 +102,31 @@ class _Product:
     def __matmul__(self, x):
         return self.matvec(x) if np.ndim(x) == 1 else self.matmat(x)
 
+    # Subclasses have _visit(fn): fn(row0, row1, indptr, indices, data) over blocks of rows,
+    # on the pool. Arrays are only valid during the call; a long row may come in pieces, in
+    # order and on one thread.
+    def _add(self, X, Y):
+        self._visit(lambda a, b, p, i, d: _kernel(self.shape[1], p, i, d, X, Y[a:b]))
+
+    def diagonal(self):
+        out = np.zeros(min(self.shape), self.dtype)
+
+        def diag(a, b, p, i, d):
+            n = min(b, len(out)) - a
+            if n > 0:
+                part = np.zeros(n, self.dtype)
+                _sparsetools.csr_diagonal(a, b - a, self.shape[1], p, i, d, part)
+                out[a:a + n] += part
+        self._visit(diag)
+        return out
+
+    def toarray(self):
+        """Dense array, filled block by block."""
+        out = np.zeros(self.shape, self.dtype)
+        self._visit(lambda a, b, p, i, d: _sparsetools.csr_todense(
+            b - a, self.shape[1], p, i, d, out[a:b]))
+        return out
+
 
 class MemCSR(_Product):
     """Threaded products with an in-memory scipy matrix (shares its arrays when it can)."""
@@ -116,18 +141,14 @@ class MemCSR(_Product):
         cuts = np.unique(np.r_[0, cuts, A.shape[0]])
         self._blocks = list(zip(cuts[:-1].tolist(), cuts[1:].tolist()))
 
-    def _add(self, X, Y):
+    def _visit(self, fn):
         A = self.A
 
         def work(block):
             a, b = block
             lo, hi = A.indptr[a], A.indptr[b]
-            _kernel(A.shape[1], A.indptr[a:b + 1] - lo, A.indices[lo:hi], A.data[lo:hi],
-                    X, Y[a:b])
+            fn(a, b, A.indptr[a:b + 1] - lo, A.indices[lo:hi], A.data[lo:hi])
         run_blocks(work, self._blocks)
-
-    def diagonal(self):
-        return self.A.diagonal()
 
 
 class CSRBuilder:
@@ -154,7 +175,7 @@ class CSRBuilder:
         self._files = [open(self._tmp / n, "wb") for n in _FILES]
         self._files[0].write(np.zeros(1, "<i8"))
         self.rows = self.nnz = 0
-        self._open = True
+        self._open, self.finished = True, False
 
     def _check_replaceable(self):
         if not self.overwrite:
@@ -207,7 +228,7 @@ class CSRBuilder:
             if old:
                 os.rename(old, self.path)
             raise
-        self._open = False
+        self._open, self.finished = False, True
         if old:
             _remove(old)
 
@@ -285,9 +306,6 @@ class DiskCSR(_Product):
     def __init__(self, path, *, memory_budget=DEFAULT_BUDGET):
         self.path = Path(path).absolute()
         self._files, self._whole, self._lock = [], None, threading.RLock()
-        if memory_budget < MIN_BUDGET:
-            raise ValueError(f"memory_budget must be at least {MIN_BUDGET} bytes")
-        self.memory_budget = int(memory_budget)
         self.shape, self.nnz, dtype, self._itype = _read_header(self.path)
         self.dtype = dtype.newbyteorder("=")
         self._dtypes = (np.dtype("<i8"), self._itype, dtype)
@@ -300,18 +318,28 @@ class DiskCSR(_Product):
                     raise FormatError(f"cannot open {name}: {e}") from None
                 if os.fstat(self._files[-1].fileno()).st_size != dt.itemsize * count:
                     raise FormatError(f"{name} has the wrong size (truncated or corrupt)")
-            # each thread holds one block: its pages, the rebased indptr and alignment slack
-            limit = min(_BLOCK, self.memory_budget // WORKERS - 6 * _GRAIN)
-            self._max_nnz = limit // (self._itype.itemsize + dtype.itemsize)
-            self._blocks = self._partition(limit)
+            self.set_budget(memory_budget)
             run_blocks(self._check_indices, self._blocks)
-            total = sum(dt.itemsize * c for dt, c in zip(self._dtypes, counts))
-            if total + limit <= self.memory_budget and self.nnz:
-                self._whole = [mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
-                               for f in self._files]
         except BaseException:
             self.close()
             raise
+
+    def set_budget(self, memory_budget):
+        """Change the budget; cheap, because the column indices are not checked again."""
+        if memory_budget < MIN_BUDGET:
+            raise ValueError(f"memory_budget must be at least {MIN_BUDGET} bytes")
+        with self._lock:
+            for m in self._whole or ():
+                _close_map(m)
+            self._whole, self.memory_budget = None, int(memory_budget)
+            # each thread holds one block: its pages, the rebased indptr and alignment slack
+            limit = min(_BLOCK, self.memory_budget // WORKERS - 6 * _GRAIN)
+            self._max_nnz = limit // (self._itype.itemsize + self._dtypes[2].itemsize)
+            self._blocks = self._partition(limit)
+            total = sum(os.fstat(f.fileno()).st_size for f in self._files)
+            if total + limit <= self.memory_budget and self.nnz:
+                self._whole = [mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+                               for f in self._files]
 
     # -- mapped access --------------------------------------------------------------------
     def _map(self, which, start, stop):
@@ -401,21 +429,6 @@ class DiskCSR(_Product):
                 raise ValueError("the matrix is closed")
             run_blocks(work, self._blocks)
 
-    def _add(self, X, Y):
-        self._visit(lambda a, b, p, i, d: _kernel(self.shape[1], p, i, d, X, Y[a:b]))
-
-    def diagonal(self):
-        out = np.zeros(min(self.shape), self.dtype)
-
-        def diag(a, b, p, i, d):
-            n = min(b, len(out)) - a
-            if n > 0:
-                part = np.zeros(n, self.dtype)
-                _sparsetools.csr_diagonal(a, b - a, self.shape[1], p, i, d, part)
-                out[a:a + n] += part
-        self._visit(diag)
-        return out
-
     def rows(self, start, stop):
         """Rows [start, stop) as an in-memory scipy csr_array."""
         start, stop, _ = slice(start, stop).indices(self.shape[0])
@@ -429,7 +442,21 @@ class DiskCSR(_Product):
         return sp.csr_array((d, i, p - lo), shape=(stop - start, self.shape[1]))
 
     def tocsr(self):
-        return self.rows(0, self.shape[0])
+        """The whole matrix as a scipy csr_array, without keeping more than a block mapped."""
+        wide = max(self.nnz, self.shape[1]) > 2 ** 31 - 1
+        ptr = np.zeros(self.shape[0] + 1, np.int64 if wide else np.int32)
+        ind, data = np.empty(self.nnz, ptr.dtype), np.empty(self.nnz, self.dtype)
+        starts = {a: lo for a, _, lo, _ in self._blocks}
+        seen = {}
+
+        def copy(a, b, p, i, d):
+            lo = starts[a] + seen.get(a, 0)         # a long row comes in pieces
+            ind[lo:lo + len(i)], data[lo:lo + len(i)] = i, d
+            seen[a] = seen.get(a, 0) + len(i)
+            ptr[a + 1:b + 1] = np.diff(p) if b > a + 1 else seen[a]
+        self._visit(copy)
+        np.cumsum(ptr, out=ptr)
+        return sp.csr_array((data, ind, ptr), shape=self.shape, copy=False)
 
     # -- lifetime -------------------------------------------------------------------------
     def close(self):

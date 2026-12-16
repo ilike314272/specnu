@@ -25,9 +25,11 @@ import scipy.sparse as sp
 from scipy.sparse.csgraph import reverse_cuthill_mckee
 from scipy.sparse.linalg import ArpackError, LinearOperator, eigsh, splu
 
+from ..core.blas import one_thread
 from .solver import (EPS, EigResult, MemCSR, Operator, _Cancelled, _check_k, _herm, _inner,
                      _orthonormalise, _parse_which, _times, _pick, check_hermitian,
-                     eigh_dense, eigsh_jd, finalise)
+                     eigh_dense, eigsh_jd, finalise, jd_sizes)
+from .packed import PackedCSR
 from .storage import DiskCSR
 
 DENSE_END = 500                 # dense below this for the ends of the spectrum
@@ -42,31 +44,64 @@ class _Unusable(RuntimeError):
     """ARPACK cannot be applied to this matrix."""
 
 
+def _row_chunks(A, size=1 << 20):
+    """(first row, row of each element, slice of the elements) in chunks of bounded size."""
+    r, n = 0, A.shape[0]
+    while r < n:
+        s = max(r + 1, int(np.searchsorted(A.indptr, A.indptr[r] + size, "right")) - 1)
+        yield r, np.repeat(np.arange(s - r), np.diff(A.indptr[r:s + 1])), \
+            slice(A.indptr[r], A.indptr[s])
+        r = s
+
+
 def fill_bytes(A):
     """Estimated size of the LU factors of A - s, from the bandwidth after reordering."""
     n = A.shape[0]
     P = reverse_cuthill_mckee(sp.csr_matrix(A), symmetric_mode=True)
     at = np.empty(n, np.int64)
     at[P] = np.arange(n)
-    C = sp.coo_array(A)
-    band = int(np.abs(at[C.coords[0]] - at[C.coords[1]]).max(initial=0))
+    band = max((int(np.abs(at[r + i] - at[A.indices[s]]).max(initial=0))
+                for r, i, s in _row_chunks(A)), default=0)
     return min(n * (3 * band + 1), n * n) * (A.dtype.itemsize + 4)
 
 
 def coupling(A):
     """Typical off-diagonal row norm over the spread of the diagonal (0: diagonal matrix)."""
     d = A.diagonal().real
-    off = np.asarray(abs(A).power(2).sum(axis=1)).ravel() - d ** 2
+    off = np.vdot(A.data, A.data).real - d @ d
     spread = np.std(d)
-    return float(np.sqrt(max(off.mean(), 0.0)) / spread) if spread > 0 else np.inf
+    return float(np.sqrt(max(off / len(d), 0.0)) / spread) if spread > 0 else np.inf
 
 
 def outside(A, which):
     """A Gershgorin bound just below (SA) or above (LA) the whole spectrum."""
     d = A.diagonal().real
-    radius = np.asarray(abs(A).sum(axis=1)).ravel() - np.abs(d)
+    radius = -np.abs(d)
+    for r, i, s in _row_chunks(A):
+        part = np.bincount(i, np.abs(A.data[s]))
+        radius[r:r + len(part)] += part
     pad = 1e-6 * (np.abs(d) + radius).max()
     return float((d - radius).min() - pad if which == "SA" else (d + radius).max() + pad)
+
+
+def workspace(method, n, k, dtype, interior=False, *, matrix=0, fill=0, slow_passes=False,
+              **jd):
+    """Upper estimate of the bytes a method allocates besides the matrix itself.
+
+    Measured peaks are 1.1 to 1.4 times smaller, for shift-invert 2 to 3 times.
+
+    `matrix` is the size of the CSR arrays and `fill` that of the factors, for shift-invert.
+    """
+    item = np.dtype(dtype).itemsize
+    if method == "jd":
+        b, size, dense = jd_sizes(n, k, interior, slow_passes, **jd)
+        if not dense:
+            return n * item * int(2 * size + 4.5 * k + 14 * b + 8)
+        method = "dense"
+    if method == "dense":
+        return 4 * n * n * item + (4 << 20)
+    vectors = n * item * int(max(2 * k + 1, 20) + 4.5 * k + 14)
+    return vectors + (3 * matrix + fill if method == "shift-invert" else 0)
 
 
 def choose(A, k, which="SA"):
@@ -74,25 +109,33 @@ def choose(A, k, which="SA"):
     return _choose(A if isinstance(A, Operator) else Operator(A), k, which)
 
 
-def _choose(op, k, which):
+def _choose(op, k, which, room=np.inf):
+    """The preferred method whose workspace fits in `room` bytes; "jd" if none does."""
     n, A, interior = op.n, op.A, not isinstance(which, str)
-    if n <= (DENSE_INTERIOR if interior else DENSE_END) or isinstance(A, np.ndarray) \
-            or (k > n // 10 and n <= 20_000):
+
+    def fits(method, **kw):
+        return workspace(method, n, k, op.dtype, interior, **kw) <= room
+    if (n <= (DENSE_INTERIOR if interior else DENSE_END) or isinstance(A, np.ndarray)
+            or (k > n // 10 and n <= 20_000)) and fits("dense"):
         return "dense"
-    if interior:
-        if isinstance(A, MemCSR) and fill_bytes(A.A) <= FACTOR_BYTES:
-            return "shift-invert"
-        return "dense" if n <= DENSE_NO_FACTOR else "jd"
     if isinstance(A, MemCSR):
-        if fill_bytes(A.A) <= min(FACTOR_BYTES, n * FACTOR_ROW):
-            return "shift-invert"
-        if coupling(A.A) > DOMINANT:
-            return "arpack"
-    if isinstance(A, (MemCSR, DiskCSR)):
+        C = A.A
+        size = C.data.nbytes + C.indices.nbytes + C.indptr.nbytes
+        if fits("shift-invert", matrix=size):   # else do not even look at the structure
+            fill = fill_bytes(C)
+            if fill <= (FACTOR_BYTES if interior else min(FACTOR_BYTES, n * FACTOR_ROW)) \
+                    and fits("shift-invert", matrix=size, fill=fill):
+                return "shift-invert"
+    if interior:
+        return "dense" if n <= DENSE_NO_FACTOR and fits("dense") else "jd"
+    if isinstance(A, MemCSR) and coupling(A.A) > DOMINANT and fits("arpack"):
+        return "arpack"
+    if isinstance(A, (MemCSR, DiskCSR, PackedCSR)):
         return "jd"
     return "arpack"                             # an operator without a known diagonal
 
 
+@one_thread()
 def eigh_auto(A, k=6, *, which="SA", tol=1e-10, verify=True, method=None, v0=None, seed=0,
               progress=None, cancel=None, **jd):
     """k eigenpairs of a Hermitian matrix by the method that suits it; returns EigResult.
@@ -122,16 +165,20 @@ def eigh_auto(A, k=6, *, which="SA", tol=1e-10, verify=True, method=None, v0=Non
             target = which if interior or method == "arpack" else outside(op.A.A, which)
             return _arpack(op, k, target, tol, verify, seed, v0, method)
         except _Cancelled:
-            empty = np.empty(0)
-            return EigResult(empty, np.empty((op.n, 0), op.dtype), empty, empty.astype(bool),
-                             matvecs=op.matvecs, passes=op.passes, method=method,
-                             message="cancelled", tol=tol, cancelled=True)
+            return cancelled_result(op.n, op.dtype, tol, matvecs=op.matvecs, passes=op.passes,
+                                    method=method)
         except (ArpackError, _Unusable, MemoryError) as e:
             note = f"{method} failed ({e}), used jd"
     out = eigsh_jd(A, k, which=which, tol=tol, verify=verify, seed=seed, v0=v0,
                    progress=progress, cancel=cancel, **jd)
     out.message = "; ".join(filter(None, (note, out.message)))
     return out
+
+
+def cancelled_result(n, dtype, tol, **info):
+    empty = np.empty(0)
+    return EigResult(empty, np.empty((n, 0), dtype), empty, empty.astype(bool), tol=tol,
+                     message="cancelled", cancelled=True, **info)
 
 
 def _arpack(op, k, which, tol, verify, seed, v0, method):

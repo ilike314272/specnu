@@ -4,6 +4,7 @@ from __future__ import annotations
 import numpy as np
 
 from . import units as U
+from .blas import one_thread
 from .types import Levels, LineList
 
 #: Strengths below this fraction of the strongest in a block pair are rounding noise.
@@ -15,6 +16,7 @@ class SimulationError(ValueError):
     """The inputs cannot produce a spectrum. The message is meant for the user."""
 
 
+@one_thread()
 def line_list(model, lower: Levels, upper: Levels, *, origin: float, temperature: float,
               dipole, units: str, cutoff: float = 1e-4) -> LineList:
     """Absorption lines from `lower` to `upper`, in cm/molecule.
@@ -68,4 +70,4 @@ def line_list(model, lower: Levels, upper: Levels, *, origin: float, temperature
 def truncation(lower: Levels, temperature: float, units: str) -> float:
     """Fraction of the population in the highest J block: a check that J max is enough."""
     w = (2 * lower.J + 1) * np.exp(-(lower.energy - lower.energy.min()) / U.kt(temperature, units))
-    return float(w[lower.offset[-2]:].sum() / w.sum())
+    return float(w[lower.J == lower.J.max()].sum() / w.sum())

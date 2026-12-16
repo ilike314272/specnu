@@ -145,5 +145,23 @@ class Core(unittest.TestCase):
         lo, hi = decimate(y, 100)
         assert len(hi) == 100 and hi.max() == 7 and (hi > 0).sum() == 1 and lo.max() == 0
 
+
+class BlasTests(unittest.TestCase):
+    def test_numpy_imported_first_does_not_crash(self):
+        """OpenBLAS with its own threads, called from several, used to kill the process."""
+        import subprocess
+        import sys
+        from pathlib import Path
+        code = ("import numpy as np, sys; sys.path.insert(0, sys.argv[1])\n"
+                "from specnu.core import blas; from specnu.models import get_model\n"
+                "n = [get() for get, _ in blas._libraries()]; m = get_model('spin-rotation')\n"
+                "c = np.array([5.6, 1.9, 1.1] + [1e-5] * 5 + [-.2, -1.4, .1, .3])\n"
+                "for i in range(60): m.levels(c, 12)\n"
+                "assert n == [get() for get, _ in blas._libraries()]")
+        src = str(Path(__file__).parents[1] / "src")
+        r = subprocess.run([sys.executable, "-c", code, src], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-500:])
+
+
 if __name__ == "__main__":
     unittest.main()

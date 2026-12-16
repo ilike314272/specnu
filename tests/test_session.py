@@ -96,13 +96,39 @@ class SessionTests(unittest.TestCase):
             s.update({"units": u})
         self.assertEqual(s.state, before)
 
+    def test_switching_model_keeps_what_both_share(self):
+        s = Session()
+        s.update({"units": "GHz", "te": 5.5, "constants": {"ground": {"A": 170.0}},
+                  "vary": {"ground": ["A"]}, "params": {"temperature": 33}})
+        line = s.line(0)
+        s.assign(line["lower"], line["upper"], 1.0)
+        before = s.state
+        s.update({"model": "spin-rotation"})
+        self.assertEqual((s.state["units"], s.state["te"]), ("GHz", 5.5))
+        self.assertEqual(s.state["constants"]["ground"]["A"], 170.0)
+        self.assertEqual(s.state["params"]["temperature"], 33)
+        self.assertEqual(s.state["vary"]["ground"], ["A"])
+        self.assertEqual(s.state["assignments"], [])
+        s.update({"constants": {"ground": {"ebb": -1.4}}})
+        line = s.line(5)
+        s.assign(line["lower"], line["upper"], line["freq"])
+        self.assertAlmostEqual(s.assignments()[0]["residual"], 0, places=9)
+        self.assertEqual(s.to_dict()["model"], "spin-rotation")
+        s.undo(), s.undo(), s.undo()
+        self.assertEqual(s.state, before)
+
     def test_widths_do_not_trigger_a_new_simulation(self):
         s = Session()
         a = s.simulate()
         s.update({"params": {"doppler": 1.0}})
         self.assertIs(s.simulate(), a)
         s.update({"params": {"temperature": 11}})
-        self.assertIsNot(s.simulate(), a)
+        b = s.simulate()
+        self.assertIsNot(b, a)
+        self.assertIs(b.lower, a.lower)             # nor does the temperature need new levels
+        s.update({"constants": {"excited": {"A": 5.5}}})
+        self.assertIs(s.simulate().lower, a.lower)
+        self.assertIsNot(s.simulate().upper, a.upper)
 
     def test_low_jmax_and_empty_spectrum_warn(self):
         s = Session()

@@ -8,13 +8,15 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 import scipy.sparse as sp
 from scipy.sparse.linalg import LinearOperator, aslinearoperator
 
-from specnu.sparse import (CSRBuilder, DiskCSR, FormatError, choose, eigh_auto, eigh_dense,
-                           eigsh_jd, save_csr)
+from specnu.sparse import (CSRBuilder, DiskCSR, FormatError, PackedCSR, choose, eigh_auto,
+                           eigsh_jd, free_ram, save_csr, solve)
+from specnu.sparse import packed, policy
 from specnu.sparse.storage import MemCSR
 
 SRC = str(Path(__file__).parents[1] / "src")
@@ -434,11 +436,209 @@ class TestStorage(unittest.TestCase):
         self.assertLess(grown, (16 << 20) + 2 * 8 * n + (8 << 20))
 
 
+def coupled_product(cplx=False):
+    """20 000 rows with 300 elements each and known eigenvalues b_i + c_j.
+
+    The real form has few distinct values per block; the complex one has the same spectrum
+    but a random phase per row and column, so that all values differ.
+    """
+    r = np.random.default_rng(0)
+    B, C = r.standard_normal((200, 200)), r.standard_normal((100, 100))
+    B = B + B.T + np.diag(np.linspace(0, 2000, 200))    # a ladder, so that it converges fast
+    C = C + C.T + np.diag(np.linspace(0, 300, 100))
+    A = (sp.kron(B, sp.eye_array(100)) + sp.kron(sp.eye_array(200), C)).tocsr()
+    if cplx:
+        phase = sp.diags_array(np.exp(2j * np.pi * r.random(20_000)))
+        A = (phase @ A @ phase.conj()).tocsr()
+    return A, np.sort(np.add.outer(np.linalg.eigvalsh(B), np.linalg.eigvalsh(C)).ravel())
+
+
+class TestPacked(unittest.TestCase):
+    def check(self, A):
+        rng = np.random.default_rng(0)
+        P, n = PackedCSR(MemCSR(A)), A.shape[0]
+        np.testing.assert_array_equal(P.toarray(), A.toarray())
+        np.testing.assert_array_equal(P.diagonal(), A.diagonal())
+        for b in (1, 3):
+            X = rng.standard_normal((n, b))
+            self.assertEqual((P @ X).tobytes(), (A @ X).tobytes())
+        Z = X + 1j
+        self.assertEqual((P @ Z).tobytes(), (MemCSR(A) @ Z).tobytes())
+        return P
+
+    def test_products_are_identical(self):
+        few = sp.csr_array(([1.0, 2.0], ([3, 3], [0, 499])), shape=(500, 500))
+        for name, A in (("random", random_matrix(3000)), ("rotor", rotor(40)),
+                        ("complex", hyperfine(300)), ("imaginary", random_matrix(900) * 1j),
+                        ("empty rows", few), ("all zero", sp.csr_array((40, 40)))):
+            with self.subTest(name):
+                self.check(A)
+
+    def test_values_are_bit_exact(self):
+        d = np.array([-0.0, 0.0, 5e-324, -1.5, 1.5, np.nextafter(1.5, 2)] * 50)
+        for data in (d, d + 1j * d[::-1], np.random.default_rng(0).standard_normal(300)):
+            t = packed._pack_data(data)
+            back = [c if u is None else u[c] for u, c in t]
+            if len(back) == 2:
+                z = np.empty(len(data), complex)
+                z.real, z.imag = back
+                back = [z]
+            self.assertEqual(back[0].tobytes(), data.tobytes())
+
+    def test_wide_blocks_and_long_rows(self):
+        n, r = 90_000, np.random.default_rng(0)
+        far = sp.diags_array([np.arange(1.0, n - 70_000 + 1), np.arange(1.0, n + 1),
+                              np.arange(1.0, n - 70_000 + 1)], offsets=[-70_000, 0, 70_000]).tocsr()
+        row = sp.csr_array((r.standard_normal(n), (np.zeros(n, int), np.arange(n))), shape=(n, n))
+        scattered = sp.csr_array((r.standard_normal(n), (np.arange(n), r.integers(0, n, n))),
+                                 shape=(n, n))
+        for name, A, coded in (("offsets", far, True), ("long row", far + row, None),
+                               ("scattered", scattered, False)):
+            with self.subTest(name):
+                P, x = PackedCSR(MemCSR(A)), r.standard_normal(n)
+                self.assertEqual((P @ x).tobytes(), (A.tocsr() @ x).tobytes())
+                if coded is not None:
+                    self.assertEqual(any(b.offsets is not None for t in P._blocks for b in t),
+                                     coded)
+
+    def test_limit_and_cancel(self):
+        source = MemCSR(random_matrix(3000))
+        with self.assertRaises(packed.DoesNotFit):
+            PackedCSR(source, limit=10_000)
+        self.assertTrue(PackedCSR(source, cancelled=lambda: True).incomplete)
+
+
+class TestSolve(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = Path(tempfile.mkdtemp(prefix="specnu-"))
+        cls.addClassCleanup(shutil.rmtree, cls.dir)
+        cls.exact = {}
+        for name in ("repeated", "distinct"):
+            A, cls.exact[name] = coupled_product(name == "distinct")
+            save_csr(cls.dir / name, A)
+
+    def setUp(self):
+        # no branch may depend on what else runs on the PC; every solve here is small
+        self.pretend_free(64 * policy.GB)
+
+    def pretend_free(self, free):
+        patch = mock.patch.object(policy, "free_ram", lambda: (free, 64 * policy.GB))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def run_branch(self, name, megabytes, storage, **kw):
+        r = solve(self.dir / name, 4, memory=megabytes << 20, **kw)
+        self.assertEqual(r.storage, storage, r.reason)
+        self.assertTrue(r.all_converged and r.verified, r.message)
+        np.testing.assert_allclose(r.values, self.exact[name][:4], rtol=0, atol=1e-8)
+        return r
+
+    # 69 MB as plain CSR, 28 MB packed
+    def test_ram(self):
+        self.assertIn("fit in RAM", self.run_branch("repeated", 200, "ram").reason)
+
+    def test_compressed(self):
+        r = self.run_branch("repeated", 80, "compressed")
+        self.assertEqual(r.method, "jd")
+        self.assertIn("packed 2.", r.reason)
+
+    def test_disk(self):
+        self.assertIn("nor does it packed", self.run_branch("repeated", 40, "disk").reason)
+
+    def test_incompressible_goes_to_disk(self):
+        with DiskCSR(self.dir / "distinct") as D:   # 114 MB, 103 MB packed
+            self.assertLess(D.nnz * 20 / packed.estimate(D), 1.2)
+        self.assertIn("1.1:1", self.run_branch("distinct", 120, "disk").reason)
+
+    def test_too_little_for_the_vectors(self):
+        with self.assertRaises(MemoryError):
+            solve(self.dir / "repeated", 4, memory=10 << 20)
+        with self.assertRaises(MemoryError):
+            solve(rotor(80), 4, memory=10_000)
+        with self.assertRaises(ValueError):
+            solve(self.dir / "repeated", 4, memory=0)
+
+    def test_wrong_estimate_falls_back_to_disk(self):
+        with mock.patch.object(policy, "estimate", lambda D: 5 << 20):
+            # the limit for packing is the guess plus what is left, not enough for 28 MB
+            self.run_branch("repeated", 50, "disk")
+
+    def test_cancel(self):
+        for megabytes in (200, 80, 40):
+            for after in (0, 2, 30):
+                calls = []
+
+                def cancel():
+                    calls.append(1)
+                    return len(calls) > after
+                r = solve(self.dir / "repeated", 4, memory=megabytes << 20, cancel=cancel)
+                self.assertTrue(r.cancelled)
+                self.assertFalse(r.converged.any())
+
+    def test_inputs(self):
+        A = hyperfine(80)
+        w = np.linalg.eigvalsh(A.toarray())
+        path = self.dir / "small"
+        builder = CSRBuilder(path, A.shape, complex)
+        with self.assertRaises(ValueError):
+            solve(builder, 2)
+        builder.append(A)
+        builder.finish()
+        with DiskCSR(path) as D:
+            for source, storage in ((builder, "ram"), (str(path), "ram"), (D, "ram"),
+                                    (A, "caller"), (aslinearoperator(A), "caller")):
+                r = solve(source, 3, which="SA")
+                self.assertEqual(r.storage, storage)
+                np.testing.assert_allclose(r.values, w[:3], atol=1e-7)
+            self.assertFalse(D.closed)
+            r = solve(D, 3, which=500.0)
+            self.assertEqual(r.method, "shift-invert")
+            np.testing.assert_allclose(r.values, wanted(w, 3, 500.0), atol=1e-7)
+        with self.assertRaises(ValueError):
+            solve(D, 3)
+        self.assertEqual(solve(D.path, 640).method, "dense")
+        shutil.rmtree(path)
+
+    def test_usable_ram(self):
+        GB, MB = policy.GB, policy.MB
+        self.assertEqual(policy.usable_ram(), int(64 * GB - 6.4 * GB) + 1)
+        self.assertEqual(policy.usable_ram(1000), 1000)
+        self.pretend_free(6 * GB)                   # less than the margin
+        self.assertEqual(policy.usable_ram(), 256 * MB)
+        self.assertEqual(policy.usable_ram(10 ** 15), 256 * MB)
+        self.assertEqual(solve(hyperfine(200), 2).storage, "caller")
+        self.pretend_free(0)
+        for source in (self.dir / "repeated", rotor(80)):
+            with self.assertRaisesRegex(MemoryError, "only 0 MB is usable") as e:
+                solve(source, 4)
+            self.assertNotIn("-", str(e.exception))
+
+    def test_free_ram(self):
+        mock.patch.stopall()
+        free, total = free_ram()
+        if sys.platform in ("win32", "linux"):
+            self.assertTrue(0 < free <= total)
+
+    @unittest.skipUnless(sys.platform in ("win32", "linux"), "needs a peak memory counter")
+    def test_memory_stays_within_the_limit(self):
+        for megabytes, storage in ((200, "ram"), (80, "compressed"), (40, "disk")):
+            with self.subTest(storage):
+                child = subprocess.run(
+                    [sys.executable, "-c", PEAK, SRC, str(self.dir / "repeated"),
+                     str(megabytes)], capture_output=True, text=True, timeout=120)
+                self.assertEqual(child.returncode, 0, child.stderr)
+                grown, used = child.stdout.split()
+                self.assertEqual(used, storage)
+                self.assertLess(int(grown), megabytes << 20)
+
+
 PEAK = """
 import sys
 sys.path.insert(0, sys.argv[1])
 import numpy as np
-from specnu.sparse import DiskCSR
+from specnu.sparse import DiskCSR, policy, solve
+policy.free_ram = lambda: (2**36, 2**36)        # the result must not depend on the PC's load
 
 def peak():
     if sys.platform == "linux":
@@ -457,10 +657,14 @@ def peak():
     return c.peak
 
 before = peak()
-with DiskCSR(sys.argv[2], memory_budget=16 << 20) as D:
-    for _ in range(3):
-        D @ np.ones(D.shape[0])
-print(peak() - before)
+if len(sys.argv) > 3:
+    r = solve(sys.argv[2], 4, memory=int(sys.argv[3]) << 20, max_iter=15)
+    print(peak() - before, r.storage)
+else:
+    with DiskCSR(sys.argv[2], memory_budget=16 << 20) as D:
+        for _ in range(3):
+            D @ np.ones(D.shape[0])
+    print(peak() - before)
 """
 
 

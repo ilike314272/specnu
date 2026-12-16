@@ -87,11 +87,18 @@ class Api(ServerCase):
                           "param_limits", "datasets", "assignments", "stats", "fit"}
         assert "assignments" not in d["state"]
         assert d["model"]["qn_names"] == ["J", "Ka", "Kc"]
-        assert d["models"] == [{"name": "asymmetric-top", "title": d["model"]["title"]}]
+        assert d["models"][0] == {"name": "asymmetric-top", "title": d["model"]["title"]}
+        assert "spin-rotation" in [m["name"] for m in d["models"]]
         assert d["param_limits"]["temperature"] == [0.001, 100000.0]
         s = d["stats"]
         assert s["n_lines"] > 0 and s["rms"] is None
         assert s["full_lo"] < s["freq_min"] < s["freq_max"] < s["full_hi"]
+
+    def test_cache_endpoints(self):
+        d = self.c.call("GET", "/api/cache")
+        assert set(d) == {"enabled", "path", "entries", "file_bytes", "limit", "problem"}
+        assert self.c.call("POST", "/api/cache/clear", {})["enabled"] == d["enabled"]
+        assert self.c.call("GET", "/api/cache")
 
     def test_update_undo_redo(self):
         d = self.c.call("POST", "/api/update", {"constants": {"ground": {"A": 5.1}}})

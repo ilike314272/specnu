@@ -19,6 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 from scipy.linalg import eigh_tridiagonal
 
+from ..core.blas import one_thread
 from ..core.types import Levels
 from .base import Constant
 
@@ -104,7 +105,7 @@ def _cg(J, K, q, J2):
 
 class AsymmetricTop:
     name = "asymmetric-top"
-    title = "Asymmetric top (Watson A, I^r)"
+    title = "Asymmetric top"
     qn_names = ("J", "Ka", "Kc")
     constants = (
         Constant("A", 5.65586966, "Rotational constant, a axis"),
@@ -117,6 +118,7 @@ class AsymmetricTop:
         Constant("dK", 0.0, "Quartic distortion, delta_K"),
     )
 
+    @one_thread()
     def levels(self, constants, jmax):
         c = np.asarray(constants, float)
         Js = range(int(jmax) + 1)

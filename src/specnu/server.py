@@ -31,6 +31,7 @@ from urllib.parse import parse_qsl, quote, unquote
 
 import numpy as np
 
+from . import cache
 from .core.profile import hwhm
 from .models import get_model, list_models
 from .session import PARAMETERS, InputError, Session, SimulationError
@@ -447,6 +448,17 @@ def _export(q):
     return export(q.session, q.arg, q.query)
 
 
+def _cache_info(q=None):
+    s = cache.default().stats()
+    return {k: s[k] for k in ("enabled", "path", "entries", "file_bytes", "limit", "problem")}
+
+
+def _clear_cache(q):
+    _object(q.body)
+    cache.default().clear()
+    return _cache_info()
+
+
 #: path -> {method: (handler, body limit)}. A trailing "/" takes one more path segment.
 ROUTES = {
     "state": {"GET": (_state, 0)},
@@ -463,6 +475,8 @@ ROUTES = {
     "fit": {"POST": (_fit, MAX_JSON)},
     "fit/accept": {"POST": (_accept, MAX_JSON)},
     "open": {"POST": (_open, MAX_FILE)},
+    "cache": {"GET": (_cache_info, 0)},
+    "cache/clear": {"POST": (_clear_cache, MAX_JSON)},
     "export/": {"GET": (_export, 0)},
 }
 

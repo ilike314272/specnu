@@ -1,0 +1,111 @@
+# Using specnu from Python
+
+## A first script
+
+```python
+import specnu
+
+s = specnu.Session()                        # or specnu.Session("spin-rotation")
+s.update({
+    "te": 22500.06,
+    "constants": {"excited": {"A": 5.585, "B": 1.4425, "C": 1.1515}},
+    "params": {"temperature": 10, "jmax": 15},
+})
+
+lines = s.simulate().lines                  # arrays: lines.freq, lines.intensity
+x, y = s.profile(22480, 22530, 20001)       # the spectrum with line shapes
+
+s.load_data("examples/asymmetric-top.dat")  # a path, or a pair of arrays (x, y)
+specnu.launch(s)                            # open this session in the browser
+```
+
+`launch` waits until you press Ctrl+C. In a notebook it returns at once:
+
+```python
+app = specnu.launch(s)
+app.url                                     # open this address
+app.close()                                 # when you are done
+```
+
+The page and your code share the session, so changes made in one are seen by the other. Reload the
+page to show changes made from Python.
+
+## Assign and fit
+
+```python
+line = s.near(22509.12, tol=0.05)[0]        # the strongest simulated line there
+s.assign(line["lower"], line["upper"], 22509.09, snap=0.02)
+# ... more lines ...
+
+s.update({"vary": {"excited": ["A", "B", "C"], "te": True}})
+result = s.fit()
+print(result.summary())
+s.accept()                                  # or leave the session as it is
+
+s.save("project.json")
+s = specnu.Session.load("project.json")
+```
+
+Useful methods: `undo()`, `redo()`, `assignments()`, `update_assignment()`,
+`remove_assignments()`, `remove_data()`. `s.state` is a copy of all settings. A value that is not
+allowed raises an error that names the field, and changes nothing.
+
+## Saved calculations
+
+Slow simulations are stored in a small database and reused. A change to a model's code makes its
+old results unused. Set the environment variable `SPECNU_CACHE=0` to turn this off, or
+`SPECNU_CACHE_DIR` to choose another folder.
+
+You can cache your own calculations too. Put the function in a `.py` file, so that specnu can tell
+when its code changes; functions typed into a notebook are always run again.
+
+```python
+# in myscan.py
+import numpy as np
+from specnu import cache
+
+def scan(a, b):
+    def compute():
+        x = np.linspace(a, b, 1000) ** 2    # your slow calculation
+        return {"x": x}, {"note": "done"}   # named arrays, and a small dictionary
+    return cache.default().call("my-scan", [a, b], compute)
+
+arrays, info = scan(0.0, 1.0)
+```
+
+The list must contain every input that `compute` uses.
+
+## Very large matrices
+
+`specnu.sparse` finds a few eigenvalues of large symmetric or Hermitian sparse matrices. The two
+models do not need it.
+
+```python
+from specnu.sparse import solve
+
+r = solve(H, 10)                            # the 10 lowest
+r.values, r.vectors, r.converged
+```
+
+A matrix in memory is solved there with the fastest suitable method. One too large for memory is
+written to disk in pieces with `CSRBuilder`. `solve` then loads it if it fits into free memory,
+keeps it compressed in memory if only that fits, and otherwise works from disk with a
+Jacobi-Davidson solver. `r.storage` and `r.reason` say what it chose.
+
+Ask for eigenvalues nearest a value with `which=value`. Without a factorisation this is slow deep
+inside the spectrum: with thousands of levels below the target it can take many minutes. Always
+check `r.converged`.
+
+## Add a model
+
+Write a class with the members listed in
+[`models/base.py`](../src/specnu/models/base.py), and register it:
+
+```python
+specnu.register_model(MyModel())
+```
+
+It then appears in the **Model** menu. The shorter of the two built-in models,
+[`asymmetric_top.py`](../src/specnu/models/asymmetric_top.py), is a good pattern. Its tests in
+[`tests/test_core.py`](../tests/test_core.py) show what to check: symmetry, known formulas, and
+derivatives against small steps.

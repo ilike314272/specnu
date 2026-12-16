@@ -431,7 +431,7 @@ new Field($('title'), { text: true, get: () => S?.state.title, send: title => po
 for (const k of ['units', 'mode', 'model']) $(k).onchange = async e => {
   const value = e.target.value;
   if (k === 'model' && S.assignments.length && await ask('Change the model?',
-    ['Constants and assignments belong to the current model and will be replaced. You can undo this.'],
+    ['The assignments name levels of the current model and will be removed. Constants that both models have are kept. You can undo this.'],
     [['Cancel', ''], ['Change model', 'yes', true]]) !== 'yes') { e.target.value = S.state.model; return; }
   try { await post('update', { [k]: value }); }
   catch (err) { if (S) e.target.value = S.state[k]; report(err); }
@@ -968,6 +968,18 @@ for (const b of $('export-menu').querySelectorAll('button')) b.onclick = async (
   toggleMenu(false); $('export').focus();
   await settled();
   if (k === 'view' || k === 'full') download('spectrum', exportRange(k)); else download(k);
+};
+
+$('cache').onclick = async () => {
+  try {
+    const c = await call('GET', 'cache');
+    const body = !c.enabled ? ['Saving is turned off.'] : [
+      'specnu keeps slow calculations on this computer, so the same spectrum appears at once the next time. Deleting them is safe: they are calculated again when needed.',
+      `${c.entries ?? 0} saved, ${(c.file_bytes / 1e6).toFixed(1)} MB of at most ${Math.round(c.limit / 1e6)} MB.`,
+      c.path, ...(c.problem ? [el('p', { className: 'warn' }, c.problem)] : [])];
+    const a = await ask('Saved calculations', body, c.entries ? [['Delete all', 'clear'], ['Close', '', true]] : [['Close', '', true]]);
+    if (a === 'clear') { await call('POST', 'cache/clear', { json: {} }); say('Saved calculations deleted.'); }
+  } catch (e) { report(e); }
 };
 
 $('help').onclick = () => {

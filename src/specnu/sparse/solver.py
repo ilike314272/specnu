@@ -26,6 +26,8 @@ import numpy as np
 import scipy.linalg as la
 import scipy.sparse as sp
 
+from ..core.blas import one_thread
+from .packed import PackedCSR
 from .storage import DiskCSR, MemCSR, _Product, run_blocks
 
 EPS = np.finfo(float).eps
@@ -56,6 +58,8 @@ class EigResult:
     tol: float = 0.0
     verified: bool = False          # the search for missed, better eigenvalues was completed
     cancelled: bool = False
+    storage: str = ""               # set by solve(): ram, compressed, disk or caller
+    reason: str = ""                # set by solve(): why that storage and method
 
     @property
     def all_converged(self):
@@ -125,10 +129,8 @@ class Operator:
         A = self.A
         if isinstance(A, np.ndarray):
             return A.astype(self.dtype)
-        if isinstance(A, MemCSR):
-            return A.A.toarray()
-        if isinstance(A, DiskCSR):
-            return A.tocsr().toarray()
+        if isinstance(A, _Product):
+            return A.toarray()
         return np.asarray(self(np.eye(self.n, dtype=self.dtype)))
 
 
@@ -468,6 +470,7 @@ def finalise(op, values, vectors, tol, norm, **info):
                      passes=op.passes, norm=norm, tol=tol, **info)
 
 
+@one_thread()                   # shared setting: callers may be on several threads
 def eigh_dense(A, k, which="SA", *, tol=1e-10):
     """All-dense solve; exact, O(N^2) memory."""
     op = A if isinstance(A, Operator) else Operator(A)
@@ -492,6 +495,19 @@ def eigh_dense(A, k, which="SA", *, tol=1e-10):
     return finalise(op, w, v, max(tol, 20 * EPS), min(norm, top), method="dense", verified=True)
 
 
+def jd_sizes(n, k, interior, slow_passes, block=None, max_dim=None):
+    """(block, search space, whether eigsh_jd solves this densely instead)."""
+    b = int(block) if block else (min(max(k, 4), 8) if slow_passes else min(k, 4))
+    # narrow blocks lock onto one of several levels about equally far from an interior target
+    # and miss the others (measured: up to 8 wrong results in 8 with block 1, none with 4)
+    b = max(b, 4 if interior else 1)
+    size = int(max_dim) if max_dim else max(
+        6 * b + 34 if interior else 4 * b + 12, min(k, 40) + 3 * b)
+    size = max(size, 3 * b + 2)
+    return b, size, n <= DENSE_N or k + 2 * b + size > n // 2
+
+
+@one_thread()                   # _inner, _times, _qr ... call BLAS from the pool
 def eigsh_jd(A, k=6, *, which="SA", tol=1e-10, v0=None, M=None, block=None, max_iter=1000,
              max_dim=None, inner=None, verify=True, seed=0, progress=None, cancel=None):
     """k eigenpairs of a real symmetric or complex Hermitian matrix.
@@ -502,8 +518,8 @@ def eigsh_jd(A, k=6, *, which="SA", tol=1e-10, v0=None, M=None, block=None, max_
     v0        start vector(s), (n,) or (n, any). Random vectors fill up the block.
     M         preconditioner, M @ R ~ (A - target)^-1 R (array, LinearOperator or callable on
               blocks). Default: the diagonal of A, if A has diagonal().
-    block     vectors per product; default min(k, 4), or min(max(k, 4), 8) for DiskCSR, where
-              one sweep over the file costs nearly the same for many vectors as for one.
+    block     vectors per product; default min(k, 4), or min(max(k, 4), 8) on disk and packed,
+              where one sweep over the matrix costs nearly the same for many vectors as for one.
               At least 4 for interior targets.
     max_dim   largest search space; memory is about 2 max_dim + k + 12 block vectors.
     inner     largest number of inner solver steps per correction.
@@ -524,14 +540,9 @@ def eigsh_jd(A, k=6, *, which="SA", tol=1e-10, v0=None, M=None, block=None, max_
     if max_iter < 0:
         raise ValueError("max_iter must not be negative")
     tol = max(float(tol), 20 * EPS)
-    b = int(block) if block else (min(max(k, 4), 8) if isinstance(op.A, DiskCSR) else min(k, 4))
-    # narrow blocks lock onto one of several levels about equally far from an interior target
-    # and miss the others (measured: up to 5 wrong results in 8 with block 1, none with 4)
-    b = max(b, 1 if target is None else 4)
-    size = int(max_dim) if max_dim else max(
-        4 * b + 12 if target is None else 6 * b + 34, min(k, 40) + 3 * b)
-    size = max(size, 3 * b + 2)
-    if n <= DENSE_N or k + 2 * b + size > n // 2:
+    b, size, dense = jd_sizes(n, k, target is not None, isinstance(op.A, (DiskCSR, PackedCSR)),
+                              block, max_dim)
+    if dense:
         if n > 20_000:
             raise ValueError(f"k = {k} with max_dim = {size} is too much for n = {n}")
         return eigh_dense(op, k, which, tol=tol)

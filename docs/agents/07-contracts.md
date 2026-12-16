@@ -140,3 +140,11 @@ View document:
 - `frame-ancestors 'none'` means the page cannot be embedded in a notebook cell yet.
 - `/api/update` accepts an extra `merge` text. Consecutive updates with the same text are one undo step.
 - View `data` includes the nearest sample outside the range on each side.
+- GET `/api/cache` gives `enabled, path, entries, file_bytes, limit, problem`; POST `/api/cache/clear`
+  with `{}` deletes all saved calculations and returns the same.
+- `Levels.J` may be half-integer. A model whose `jmax` does not limit a quantum number called "J"
+  provides `jmax_for(qn)`.
+- Changing `model` keeps shared constants, parameters, Te, mode and units, and removes assignments.
+- `sparse.solve(A, k, which=, memory=)` uses `eigh_auto` if the matrix fits in free RAM, Jacobi-Davidson
+  on the packed matrix if only that fits, and Jacobi-Davidson from the file otherwise. The result's
+  `storage` is `ram`, `compressed`, `disk` or `caller`.

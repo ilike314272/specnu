@@ -1,0 +1,217 @@
+"""Take the screenshots of the guide: ``python docs/make_pictures.py``.
+
+Runs the app and drives a headless Edge or Chrome through its debugging port, with the standard
+library only. Everything shown is simulated data from examples/.
+"""
+import base64
+import contextlib
+import json
+import os
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+os.environ["SPECNU_CACHE"] = "0"
+ROOT = Path(__file__).parents[1]
+OUT = ROOT / "docs" / "pictures"
+sys.path.insert(0, str(ROOT / "src"))
+import specnu  # noqa: E402
+
+BROWSERS = [r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "google-chrome", "chromium", "microsoft-edge"]
+
+
+class Page:
+    """One browser tab, controlled over its WebSocket."""
+
+    def __init__(self, port):
+        for _ in range(100):
+            with contextlib.suppress(OSError, StopIteration):
+                tabs = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/json"))
+                url = next(t["webSocketDebuggerUrl"] for t in tabs if t["type"] == "page")
+                break
+            time.sleep(0.1)
+        path = url.split(str(port), 1)[1]
+        self.sock = socket.create_connection(("127.0.0.1", port), timeout=30)
+        key = base64.b64encode(os.urandom(16)).decode()
+        self.sock.sendall(f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\n"
+                          f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
+                          "Sec-WebSocket-Version: 13\r\n\r\n".encode())
+        self.file, self.id = self.sock.makefile("rb"), 0
+        while self.file.readline().strip():
+            pass
+
+    def call(self, method, **params):
+        self.id += 1
+        data = json.dumps({"id": self.id, "method": method, "params": params}).encode()
+        mask = os.urandom(4)
+        size = (bytes([0x80 | len(data)]) if len(data) < 126 else
+                struct.pack(">BH", 0xFE, len(data)) if len(data) < 65536 else
+                struct.pack(">BQ", 0xFF, len(data)))
+        self.sock.sendall(b"\x81" + size + mask
+                          + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+        while True:
+            text = b""
+            while True:
+                head = self.file.read(2)
+                n = head[1]
+                if n >= 126:
+                    n = int.from_bytes(self.file.read(2 if n == 126 else 8), "big")
+                text += self.file.read(n)
+                if head[0] & 0x80:
+                    break
+            reply = json.loads(text) if head[0] & 15 in (0, 1) else {}
+            if reply.get("id") == self.id:
+                if "error" in reply:
+                    raise RuntimeError(reply["error"])
+                return reply["result"]
+
+    def js(self, code):
+        r = self.call("Runtime.evaluate", expression=code, awaitPromise=True, returnByValue=True)
+        if "exceptionDetails" in r:
+            raise RuntimeError(r["exceptionDetails"])
+        return r["result"].get("value")
+
+    def click(self, x, y):
+        for kind in ("mouseMoved", "mousePressed", "mouseReleased"):
+            self.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
+            time.sleep(0.05)
+        time.sleep(0.5)
+
+    def press(self, selector):
+        self.click(*self.js(f"(r => [r.x + r.width / 2, r.y + r.height / 2])"
+                            f"(document.querySelector({selector!r}).getBoundingClientRect())"))
+
+    def range(self, lo, hi):
+        for i, v in (("lo", lo), ("hi", hi)):
+            self.js(f"(e => {{ e.focus(); e.value = '{v}'; e.dispatchEvent(new Event('input')); "
+                    f"e.blur(); }})(document.getElementById('range-{i}'))")
+        time.sleep(0.8)
+
+    def plot_x(self, freq):
+        """Page position of a frequency. The plot starts after a gutter found from its axis."""
+        return self.js(
+            f"""(() => {{ const c = document.querySelector('#plot canvas').getBoundingClientRect(),
+            lo = +document.getElementById('range-lo').value, hi = +document.getElementById('range-hi').value,
+            g = {GUTTER}; return c.x + g + ({freq} - lo) / (hi - lo) * (c.width - g - {RIGHT}); }})()""")
+
+    def shot(self, name, selector=None):
+        time.sleep(0.4)
+        clip = {}
+        if selector:
+            x, y, w, h = self.js(f"(r => [r.x, r.y, r.width, r.height])"
+                                 f"(document.querySelector({selector!r}).getBoundingClientRect())")
+            clip = {"clip": {"x": x, "y": y, "width": w, "height": h, "scale": 1}}
+        png = self.call("Page.captureScreenshot", format="png", **clip)["data"]
+        (OUT / f"{name}.png").write_bytes(base64.b64decode(png))
+        print(name)
+
+
+@contextlib.contextmanager
+def browser(url, width=1440, height=860, dark=False):
+    exe = next(b for b in BROWSERS if Path(b).exists() or shutil.which(b))
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    folder = tempfile.mkdtemp()
+    p = subprocess.Popen([exe, "--headless=new", f"--remote-debugging-port={port}",
+                          f"--user-data-dir={folder}", "--no-first-run", "--disable-extensions",
+                          "--hide-scrollbars", "about:blank"], stderr=subprocess.DEVNULL)
+    try:
+        page = Page(port)
+        page.call("Emulation.setDeviceMetricsOverride", width=width, height=height,
+                  deviceScaleFactor=1.5, mobile=False)
+        page.call("Emulation.setEmulatedMedia", features=[
+            {"name": "prefers-color-scheme", "value": "dark" if dark else "light"}])
+        page.call("Emulation.setFocusEmulationEnabled", enabled=True)
+        page.call("Page.navigate", url=url)
+        time.sleep(1.5)
+        yield page
+        with contextlib.suppress(Exception):
+            page.call("Browser.close")
+    finally:
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            p.wait(5)
+        p.kill()
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def assign_strongest(s, truth, n, snap=0.05):
+    """Assign clear lines near their true positions, letting the app snap to the data."""
+    t = specnu.Session(s.state["model"])
+    t.update(truth)
+    t.update({"params": {"cutoff": 0.0}})
+    r, done = t.simulate(), 0
+    for i in (-r.lines.intensity).argsort():
+        line = t.line(int(i))
+        near = abs(r.lines.freq - line["freq"]) < 0.12
+        if r.lines.intensity[near].sum() > 1.05 * line["intensity"]:
+            continue
+        s.assign(line["lower"], line["upper"], line["freq"], snap=snap)
+        done += 1
+        if done == n:
+            return
+
+
+def main():
+    sys.path.insert(0, str(ROOT / "examples"))
+    from make_examples import EXAMPLES
+    OUT.mkdir(exist_ok=True)
+
+    s = specnu.Session()
+    s.load_data(ROOT / "examples" / "asymmetric-top.dat")
+    with specnu.launch(s, open_browser=False, block=False) as app, browser(app.url) as page:
+        page.range(22480, 22530)
+        page.shot("1-open")
+
+        strong = [s.line(int(i)) for i in (-s.simulate().lines.intensity).argsort()[:8]]
+        line = next(q for q in strong if 22505 < q["freq"] < 22512)
+        page.range(round(line["freq"] - 1.2, 2), round(line["freq"] + 1.2, 2))
+        box = page.js("(r => [r.y, r.height])(document.querySelector('#plot canvas')"
+                      ".getBoundingClientRect())")
+        page.click(page.plot_x(line["freq"]), box[0] + 0.8 * box[1])
+        page.js("document.querySelector('#near:not([hidden]) button')?.click()")
+        time.sleep(0.4)
+        page.call("Input.dispatchMouseEvent", type="mouseMoved",
+                  x=page.plot_x(line["freq"] - 0.04), y=box[0] + 0.3 * box[1])
+        page.shot("2-assign")
+        page.call("Input.dispatchKeyEvent", type="keyDown", key="Escape", code="Escape")
+
+        assign_strongest(s, EXAMPLES["asymmetric-top.dat"][1], 20)
+        s.update({"vary": {"excited": ["A", "B", "C"], "te": True}})
+        page.call("Page.navigate", url="about:blank")
+        page.call("Page.navigate", url=app.url)
+        time.sleep(1.5)
+        page.range(22500, 22520)
+        page.shot("3-assignments")
+        page.press("#tab-fit")
+        page.press("#fit")
+        time.sleep(0.8)
+        page.shot("4-fit")
+        page.js("[...document.querySelectorAll('#fit-result button')]"
+                ".find(b => b.textContent === 'Accept').click()")
+        time.sleep(0.8)
+        page.shot("5-accepted")
+
+    s = specnu.Session("spin-rotation")
+    s.load_data(ROOT / "examples" / "spin-rotation.dat")
+    s.update(EXAMPLES["spin-rotation.dat"][1])
+    with specnu.launch(s, open_browser=False, block=False) as app, \
+            browser(app.url, dark=True) as page:
+        page.range(22502, 22516)
+        page.shot("6-spin-rotation")
+
+
+GUTTER, RIGHT = 58, 12           # margins in web/plot.js
+
+if __name__ == "__main__":
+    main()
