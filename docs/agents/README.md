@@ -1,0 +1,44 @@
+# SpecView to `specnu`: migration docs
+
+SpecView is a Windows-only C++/MFC desktop app that simulates, assigns and fits
+rotationally resolved molecular spectra. These documents plan its replacement: a
+cross-platform Python library, `specnu`, that you import and run to open a local
+web UI, in the style of Jupyter or Gradio.
+
+**Status:** audit and plan complete (2026-12-16). No `specnu` code exists yet.
+
+```python
+import specnu as sn
+
+s = sn.Session(model="asymmetric-top")
+s.set_constants("ground", A=5.656, B=1.452, C=1.157)
+s.load_data("scan.dat")
+sn.launch(s)          # opens http://127.0.0.1:<port> in the browser
+```
+
+## Read in this order
+
+| Doc | For | Answers |
+|---|---|---|
+| [01-blueprint.md](01-blueprint.md) | user, agents | Why the app fails, the target design, phases, decisions needed |
+| [02-core-logic.md](02-core-logic.md) | agents | How a spectrum is calculated and fitted; the model contract; which models to port |
+| [03-desktop-io.md](03-desktop-io.md) | agents | Windows dependencies and replacements; file formats; server security |
+| [04-ui-api.md](04-ui-api.md) | agents, user | Python API, HTTP API, and a parity checklist for every old command |
+| [05-code-errors.md](05-code-errors.md) | agents, user | Defects in the old code and what the port must do instead |
+| [06-tasks.md](06-tasks.md) | agents | Ordered work items with acceptance tests |
+
+If you only read one, read the blueprint.
+
+## Conventions
+
+- The old source is in `Specview/`, which git ignores. It is **read-only reference**:
+  never edit, build into, or commit it.
+- `APP` = `Specview/Specview - Win10/SpecView-win10`. `Doc:275` = `APP/SpecViewDoc.cpp`
+  line 275. `View:` = `SpecViewView.cpp`.
+- Evidence tags:
+  - **Tested**: reproduced numerically or against real files.
+  - **Read**: confirmed in the source by the coordinating agent.
+  - **Audit**: reported by an audit agent with a line reference, not rechecked.
+    Reread the cited lines before relying on it.
+- Nothing was built or run from the old app. Crash and hang claims come from reading
+  the code, not from observing it.
