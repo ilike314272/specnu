@@ -1,2 +1,6 @@
 Specview/
 archive-main/
+__pycache__/
+*.egg-info/
+src/specnu/native/*.dll
+src/specnu/native/*.tmp

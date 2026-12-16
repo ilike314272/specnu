@@ -1,5 +1,8 @@
 # Python API, HTTP API and UI parity
 
+The API as built is in [07-contracts.md](07-contracts.md) and `src/specnu/session.py`. Sections 1
+and 2 here are the original proposal; sections 3 and 4 were the guide for the page.
+
 ## 1. Python API
 
 ```python

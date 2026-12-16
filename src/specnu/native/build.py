@@ -1,0 +1,109 @@
+"""Build the native kernels:  python -m specnu.native.build
+
+Needs Windows x64 and the MSVC C++ tools (cl, ml64, link). Intermediates go to a temporary
+folder; only specnu_native.dll is written next to this file.
+"""
+from __future__ import annotations
+
+import os
+import pathlib
+import platform
+import subprocess
+import sys
+import tempfile
+
+HERE = pathlib.Path(__file__).resolve().parent
+DLL = HERE / "specnu_native.dll"
+VCVARS = pathlib.Path("VC", "Auxiliary", "Build", "vcvars64.bat")
+FALLBACK = [r"C:\Program Files\Microsoft Visual Studio\18\Insiders",
+            r"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools"]
+CL = ["cl", "/nologo", "/c", "/O2", "/MT", "/W4", "/WX", "/std:c++17", "/EHs-c-", "/GR-",
+      "/fp:precise", "/Brepro"]
+
+
+class BuildError(Exception):
+    pass
+
+
+def find_vcvars() -> pathlib.Path:
+    """vcvars64.bat of the newest Visual Studio that has the C++ tools."""
+    roots = []
+    base = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+    vswhere = pathlib.Path(base, "Microsoft Visual Studio", "Installer", "vswhere.exe")
+    if vswhere.is_file():
+        r = subprocess.run([vswhere, "-products", "*", "-prerelease", "-sort", "-utf8",
+                            "-property", "installationPath"], capture_output=True, encoding="utf-8")
+        roots = r.stdout.splitlines()
+    for root in roots + FALLBACK:
+        if (bat := pathlib.Path(root) / VCVARS).is_file():
+            return bat
+    raise BuildError("No Visual Studio with the C++ x64 tools was found. Install the "
+                     "\"Desktop development with C++\" workload or the Build Tools.")
+
+
+def tool_env(bat: pathlib.Path) -> dict[str, str]:
+    """The environment that vcvars64.bat sets up."""
+    r = subprocess.run(f'cmd /d /s /c ""{bat}" >nul && set"', capture_output=True,
+                       encoding="mbcs", errors="replace")
+    env = dict(line.split("=", 1) for line in r.stdout.splitlines() if "=" in line[1:])
+    if r.returncode or not any(k.upper() == "VCTOOLSINSTALLDIR" for k in env):
+        raise BuildError(f"{bat} failed:\n{r.stdout[-2000:]}{r.stderr}")
+    return env
+
+
+def build(target: pathlib.Path = DLL) -> pathlib.Path:
+    if sys.platform != "win32" or platform.machine().upper() != "AMD64":
+        raise BuildError("The native kernels are for Windows on x64 only. "
+                         "specnu uses numpy instead.")
+    bat = find_vcvars()
+    print(f"Using {bat}")
+    env = tool_env(bat)
+    path = next(v for k, v in env.items() if k.upper() == "PATH")
+
+    with tempfile.TemporaryDirectory(prefix="specnu-native-") as tmp:
+        def run(*cmd):
+            from shutil import which
+            exe = which(cmd[0], path=path)
+            if exe is None:
+                raise BuildError(f"{cmd[0]} was not found in the Visual Studio environment.")
+            r = subprocess.run([exe, *map(str, cmd[1:])], cwd=tmp, env=env, capture_output=True,
+                               encoding="mbcs", errors="replace")
+            if r.returncode:
+                raise BuildError(f"{cmd[0]} failed ({r.returncode}):\n{r.stdout}{r.stderr}")
+
+        run("ml64", "/nologo", "/c", "/Fokernels_asm.obj", HERE / "kernels.asm")
+        run(*CL, "/arch:AVX2", "/Fokernels.obj", HERE / "kernels.cpp")
+        run(*CL, "/Foruntime.obj", HERE / "runtime.cpp")
+        out = pathlib.Path(tmp, DLL.name)
+        run("link", "/nologo", "/DLL", "/Brepro", "/INCREMENTAL:NO", "/OPT:REF", "/OPT:ICF",
+            f"/OUT:{out}", "kernels.obj", "runtime.obj", "kernels_asm.obj", "advapi32.lib")
+        part = target.with_suffix(".tmp")
+        try:
+            part.write_bytes(out.read_bytes())
+            os.replace(part, target)
+        except PermissionError as e:
+            part.unlink(missing_ok=True)
+            raise BuildError(f"Compiled, but {target} cannot be replaced ({e.strerror}). It is "
+                             "probably loaded by a running specnu or Python process. Close that "
+                             "process and build again.") from e
+    return target
+
+
+def main() -> int:
+    try:
+        target = build()
+    except BuildError as e:
+        print(f"BUILD FAILED: {e}", file=sys.stderr)
+        return 1
+    print(f"Built {target} ({target.stat().st_size / 1024:.0f} KB)")
+    from specnu import native
+    i = native.info()
+    if not i["available"]:
+        print(f"BUILD FAILED: the new DLL is not usable here: {i['reason']}", file=sys.stderr)
+        return 1
+    print(f"OK: {i['compiler']}, {i['threads']} threads, large pages: {i['large_pages_reason']}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

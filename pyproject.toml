@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "specnu"
+version = "0.1.0"
+description = "Simulate, assign and fit rotationally resolved molecular spectra in a local web app"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+dependencies = ["numpy>=2.0", "scipy>=1.13"]
+
+[project.scripts]
+specnu = "specnu.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+specnu = ["web/*", "native/*.cpp", "native/*.h", "native/*.asm", "native/*.dll"]

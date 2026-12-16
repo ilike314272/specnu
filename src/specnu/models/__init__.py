@@ -1,0 +1,25 @@
+from .asymmetric_top import AsymmetricTop
+from .base import Constant, Model
+
+_registry: dict[str, Model] = {}
+
+
+def register_model(model: Model) -> None:
+    """Make a model available by name, replacing any model with the same name."""
+    _registry[model.name] = model
+
+
+def get_model(name: str) -> Model:
+    try:
+        return _registry[name]
+    except KeyError:
+        raise ValueError(f"Unknown model {name!r}. Available: {', '.join(_registry)}") from None
+
+
+def list_models() -> list[str]:
+    return list(_registry)
+
+
+register_model(AsymmetricTop())
+
+__all__ = ["Constant", "Model", "get_model", "list_models", "register_model"]

@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>specnu</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header>
+  <h1>specnu</h1>
+  <label class="title"><span class="sr">Project title</span><input id="title" type="text" placeholder="Untitled project" maxlength="200" autocomplete="off" spellcheck="false"></label>
+  <span id="unsaved" hidden>Unsaved</span>
+  <div class="actions">
+    <button id="open" title="Open a project file">Open…</button>
+    <button id="save" title="Download the project file (Ctrl+S)">Save</button>
+    <button id="import">Import data…</button>
+    <div class="menu">
+      <button id="export" aria-haspopup="true" aria-expanded="false" aria-controls="export-menu">Export <span aria-hidden="true">▾</span></button>
+      <div id="export-menu" class="pop" hidden>
+        <button data-export="view"><span>Simulated spectrum, visible range</span><small></small></button>
+        <button data-export="full"><span>Simulated spectrum, full range</span><small></small></button>
+        <button data-export="lines"><span>Line list</span><small></small></button>
+        <button data-export="assignments"><span>Assignments</span><small></small></button>
+      </div>
+    </div>
+    <span class="sep"></span>
+    <button id="undo" title="Undo (Ctrl+Z)">Undo</button>
+    <button id="redo" title="Redo (Ctrl+Y)">Redo</button>
+  </div>
+  <input id="open-file" type="file" accept=".json" hidden>
+  <input id="data-file" type="file" multiple hidden>
+</header>
+
+<div id="connection" class="bar bad" role="alert" hidden><span></span><button>Try again</button></div>
+<div id="notice" class="bar bad" role="alert" hidden><span></span><button>Dismiss</button></div>
+
+<main>
+  <section id="inputs" aria-label="Inputs">
+    <div class="row">
+      <label>Units <select id="units"><option value="cm-1">cm⁻¹</option><option value="MHz">MHz</option><option value="GHz">GHz</option></select></label>
+      <label>Mode <select id="mode"><option value="electronic">Electronic</option><option value="rotational">Rotational</option></select></label>
+      <label id="model-label" hidden>Model <select id="model"></select></label>
+    </div>
+
+    <div class="heading"><h2>Constants <small id="const-unit"></small></h2><span class="hint">tick = fit</span></div>
+    <table id="constants">
+      <thead><tr><th scope="col"><span class="sr">Constant</span></th><th scope="col">Ground</th><th scope="col" class="excited">Excited</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <div class="row step">
+      <label>Arrow keys step by <select id="step">
+        <option value="0.1%">0.1%</option><option value="0.5%">0.5%</option><option value="1%" selected>1%</option><option value="5%">5%</option>
+        <option value="0.01">0.01</option><option value="0.1">0.1</option></select></label>
+      <label id="zero-label" title="First step of a constant that is 0, when stepping by a percentage">from 0 by <input id="zero-step" type="text" inputmode="decimal" value="1e-6" autocomplete="off"></label>
+    </div>
+
+    <h2>Parameters</h2>
+    <div id="params"></div>
+
+    <div class="heading"><h2>Measured data</h2></div>
+    <ul id="datasets"></ul>
+    <p id="no-data" class="hint">None. Import a file, or drop one on the page.</p>
+  </section>
+
+  <section id="centre" aria-label="Spectrum">
+    <div class="toolbar" role="toolbar" aria-label="Plot">
+      <div class="group">
+        <button id="back" title="Previous view ([)" aria-label="Previous view">←</button>
+        <button id="forward" title="Next view (])" aria-label="Next view">→</button>
+        <button id="zoom-in" title="Zoom in (+)" aria-label="Zoom in">+</button>
+        <button id="zoom-out" title="Zoom out (−)" aria-label="Zoom out">−</button>
+        <button id="full" title="Show everything (Home or double-click)">Full range</button>
+      </div>
+      <div class="group range">
+        <label><span class="sr">Show from</span><input id="range-lo" type="text" inputmode="decimal" autocomplete="off"></label>
+        <span aria-hidden="true">to</span>
+        <label><span class="sr">Show to</span><input id="range-hi" type="text" inputmode="decimal" autocomplete="off"></label>
+      </div>
+      <div class="group toggles">
+        <label><input id="sticks" type="checkbox" checked> Lines</label>
+        <label><input id="overlay" type="checkbox"> Overlay</label>
+        <label title="Keep the vertical scale as it is now. Wheel over the left axis to change it."><input id="lock" type="checkbox"> Lock Y</label>
+        <button id="help" title="Mouse and keyboard" aria-label="Mouse and keyboard help">?</button>
+      </div>
+    </div>
+    <div id="strip">
+      <div id="legend"></div>
+      <div id="banner" hidden>
+        <strong id="banner-text" role="status"></strong>
+        <label><input id="snap" type="checkbox" checked> Snap to peak</label>
+        <button id="cancel-assign">Cancel (Esc)</button>
+      </div>
+    </div>
+    <div id="plot">
+      <canvas tabindex="0" role="application" aria-label="Spectrum plot. Left and right pan, plus and minus zoom, up and down move between lines, Enter lists the lines at the cursor." aria-describedby="tip"></canvas>
+      <p id="empty" hidden></p>
+      <div id="tip" hidden></div>
+      <div id="near" class="pop" role="dialog" aria-label="Lines here" tabindex="-1" hidden></div>
+    </div>
+    <div id="warnings" role="status"></div>
+  </section>
+
+  <section id="side" aria-label="Assignments and fit">
+    <div class="tabs" role="tablist">
+      <button role="tab" id="tab-assignments" aria-controls="panel-assignments" aria-selected="true">Assignments <span id="n-assigned"></span></button>
+      <button role="tab" id="tab-fit" aria-controls="panel-fit" aria-selected="false" tabindex="-1">Fit</button>
+    </div>
+    <div role="tabpanel" id="panel-assignments" aria-labelledby="tab-assignments">
+      <p id="no-assignments" class="hint">None yet. Click a simulated line, choose it, then click its measured peak.</p>
+      <div class="scroll"><table id="assignments" hidden>
+        <thead><tr>
+          <th scope="col">Use</th>
+          <th scope="col">Line</th>
+          <th scope="col" class="num">Observed</th>
+          <th scope="col" class="num">Calculated</th>
+          <th scope="col" class="num" id="sort-cell"><button id="sort" title="Sort by size of residual">Obs − calc <span aria-hidden="true"></span></button></th>
+          <th scope="col"><span class="sr">Remove</span></th>
+        </tr></thead>
+        <tbody></tbody>
+      </table></div>
+      <button id="clear" hidden>Remove all</button>
+    </div>
+    <div role="tabpanel" id="panel-fit" aria-labelledby="tab-fit" hidden>
+      <div class="row"><button id="fit" class="primary" aria-describedby="fit-reason">Fit</button><span id="fit-reason" role="status"></span></div>
+      <div id="fit-result"></div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <span class="cell">Cursor <output id="cursor">–</output></span>
+  <span class="cell"><output id="line-count">0</output> lines</span>
+  <span class="cell">rms <output id="rms">–</output></span>
+  <span id="busy" aria-hidden="true"></span>
+  <span id="status" role="status" aria-live="polite"></span>
+</footer>
+
+<dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+<div id="drop" hidden><p>Drop data files or a project</p></div>
+</body>
+</html>

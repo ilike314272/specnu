@@ -5,13 +5,15 @@ rotationally resolved molecular spectra. These documents plan its replacement: a
 cross-platform Python library, `specnu`, that you import and run to open a local
 web UI, in the style of Jupyter or Gradio.
 
-**Status:** audit and plan complete (2026-12-16). No `specnu` code exists yet.
+**Status (2026-12-16):** `python -m specnu` works with the pilot model (asymmetric top): simulate,
+load data, assign, fit, save. Not yet: the spin-rotation models and reading `.svw`/`.asn` files.
+Where a plan in 01-06 differs from the code, the code and [07-contracts.md](07-contracts.md) win.
 
 ```python
 import specnu as sn
 
 s = sn.Session(model="asymmetric-top")
-s.set_constants("ground", A=5.656, B=1.452, C=1.157)
+s.update({"constants": {"ground": {"A": 5.656, "B": 1.452, "C": 1.157}}})
 s.load_data("scan.dat")
 sn.launch(s)          # opens http://127.0.0.1:<port> in the browser
 ```
@@ -26,6 +28,7 @@ sn.launch(s)          # opens http://127.0.0.1:<port> in the browser
 | [04-ui-api.md](04-ui-api.md) | agents, user | Python API, HTTP API, and a parity checklist for every old command |
 | [05-code-errors.md](05-code-errors.md) | agents, user | Defects in the old code and what the port must do instead |
 | [06-tasks.md](06-tasks.md) | agents | Ordered work items with acceptance tests |
+| [07-contracts.md](07-contracts.md) | agents | The interfaces as built: native, data, fit, HTTP, JSON |
 
 If you only read one, read the blueprint.
 

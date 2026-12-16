@@ -16,44 +16,52 @@
 
 Tests that need the old files read `SPECNU_LEGACY_DIR` and skip when it is unset.
 
+Status (2026-12-16): `[x]` done and tested on Windows only. `[~]` partly done, see the note.
+
 ## Phase 0: scaffold
 
-- [ ] **T0.1** `pyproject.toml` (src layout, Python >= 3.11; numpy, scipy, fastapi,
-  uvicorn, platformdirs), package skeleton, ruff, pytest.
+- [~] **T0.1** `pyproject.toml` (src layout, Python >= 3.11; numpy, scipy), package skeleton,
+  stdlib `unittest`.
   *Accept:* `pip install -e .` then `import specnu` works.
+  *Note:* `pip install` not tried yet.
 - [ ] **T0.2** CI on Windows, macOS and Linux.
   *Accept:* green on all three. *Needs the user's OK before pushing.*
 
 ## Phase 1: core and pilot model (doc 02)
 
-- [ ] **T1.1** `core/types.py`, `models/base.py`, `models/registry.py`.
+- [x] **T1.1** `core/types.py`, `models/base.py`, `models/registry.py`.
   *Accept:* a 2x2 toy model registers and runs.
-- [ ] **T1.2** Angular momentum: exact Clebsch-Gordan, 3j, 6j, cached.
+- [~] **T1.2** Angular momentum: exact Clebsch-Gordan, 3j, 6j, cached.
   *Accept:* orthogonality sums to 1e-12; <5 3;1 0|5 3> = 0.54772; <3 1;2 0|3 1> = -0.38730.
-- [ ] **T1.3** `models/asymmetric_top.py` from `AsyRotSkip`.
+  *Note:* the pilot uses closed forms, tested for orthogonality. Exact 3j and 6j are not needed until T3.3.
+- [x] **T1.3** `models/asymmetric_top.py` from `AsyRotSkip`.
   *Accept:* J=1 energies are A+B, A+C, B+C to 1e-12 relative; with A=5.65586966,
   B=1.45190753, C=1.15664490 they are 7.10777719, 6.81251456, 2.60855243. Model suite passes.
-- [ ] **T1.4** `core/simulate.py`: blocks, line list, Boltzmann factors, cut-off.
+- [x] **T1.4** `core/simulate.py`: blocks, line list, Boltzmann factors, cut-off.
   *Accept:* a pure a-type run has only a-type lines; an impossible cut-off returns an empty
   spectrum; the total strength from one level obeys the sum rule.
-- [ ] **T1.5** `core/profile.py`: Voigt on a grid, with a window cut-off.
+- [~] **T1.5** `core/profile.py`: Voigt on a grid, with a window cut-off.
   *Accept:* unit area for any width ratio; Gaussian and Lorentzian limits; both widths zero
   gives a clear error; legacy option gives area 1.201 at equal widths.
+  *Note:* full wings instead of a window; no legacy option (D5).
 
 ## Phase 2: first web UI (docs 03 section 3, 04)
 
-- [ ] **T2.1** `session.py`: edits, undo/redo, revision counter, JSON save and load.
+- [x] **T2.1** `session.py`: edits, undo/redo, revision counter, JSON save and load.
   *Accept:* random edits followed by undo-all restore the exact start; save/load round-trips.
-- [ ] **T2.2** `server/security.py`.
+- [x] **T2.2** `server/security.py`.
   *Accept:* requests with a wrong Host, wrong Origin or no token are refused, including
   WebSocket.
-- [ ] **T2.3** `server/jobs.py`: worker, newest-wins, cancel.
+- [~] **T2.3** `server/jobs.py`: worker, newest-wins, cancel.
   *Accept:* 50 rapid edits end on the last revision; cancel returns within one evaluation.
-- [ ] **T2.4** `launch()`.
+  *Note:* the page keeps one request in flight and the newest wins; fits can be cancelled. No separate jobs module.
+- [~] **T2.4** `launch()`.
   *Accept:* works from a script and from a Jupyter cell; `close()` frees the port.
-- [ ] **T2.5** Web page: plot, constants panel, parameters, stepping, zoom and pan.
+  *Note:* works from scripts; not tried in real Jupyter. Embedding in a cell is blocked by `frame-ancestors`.
+- [~] **T2.5** Web page: plot, constants panel, parameters, stepping, zoom and pan.
   *Accept:* usable by keyboard; light and dark; changing a constant updates the plot; works
   with no internet connection.
+  *Note:* used in the built-in Chromium browser only; no Firefox, Safari or screen-reader check.
 
 ## Phase 3: priority model and old files (docs 02 section 6, 03 section 2)
 
@@ -69,19 +77,22 @@ Tests that need the old files read `SPECNU_LEGACY_DIR` and skip when it is unset
 
 ## Phase 4: data, assignment, fit (docs 02 section 3, 04)
 
-- [ ] **T4.1** `io/data.py`.
+- [x] **T4.1** `io/data.py`.
   *Accept:* headers, tabs, commas, negative values, 500-character lines, empty files.
 - [ ] **T4.2** `core/tracking.py`.
   *Accept:* one-to-one through an avoided crossing; low overlap gives a warning.
-- [ ] **T4.3** `core/fit.py`.
+- [~] **T4.3** `core/fit.py`.
   *Accept:* recovers known constants from synthetic noisy lines within 3 sigma; a
   deliberately correlated pair is reported by name; the reference case (70 lines, 10
   varied) gives chisq 0.942 within 1% and the constants within their errors. The 70 listed
   residuals alone sum to 0.942377, the value in the file.
-- [ ] **T4.4** Assignment and fit UI.
+  *Note:* `fit.py`; synthetic recovery and error statistics pass. The reference case needs T3.3: its ground state has non-zero Eaa, Ebb and Ecc.
+- [~] **T4.4** Assignment and fit UI.
   *Accept:* every phase 4 item in the parity checklist has a test.
-- [ ] **T4.5** Microwave mode.
+  *Note:* no automated page tests; assign, fit, accept and undo were checked by hand.
+- [~] **T4.5** Microwave mode.
   *Accept:* Te is never used or changed; ground constants fit on synthetic lines.
+  *Note:* called rotational mode; tested in Python.
 
 ## Phase 5: more models
 
@@ -101,3 +112,23 @@ One task per model, in the order of 02 section 6 or as the user decides (Q1).
 - [ ] **T6.4** Wheel including web files.
   *Accept:* installs into a clean environment on each system and `launch()` works.
   *Publishing needs the user's OK, and an answer to Q5.*
+
+## Performance notes
+
+- Build the kernels with `python -m specnu.native.build` (needs MSVC; `src` on `PYTHONPATH` or
+  the package installed). `SPECNU_NATIVE=0` turns them off.
+- 1837 lines, full range: trace 0.3 ms native, 2.2 s numpy. Kernel accuracy 8e-9 of the peak.
+- MASM and C++ intrinsics came out equal within a few percent. P-cores only is the default;
+  adding E-cores was slower for most jobs.
+- Large pages need the "Lock pages in memory" right, which is off by default on Windows. That
+  path is written but has never run. Without the right, normal pages are used.
+- MKL is not used: nothing measured so far needs it.
+- The archived Jacobi-Davidson solver (`archive-main/`) solves a correction equation whose
+  solution is the current vector, so it stops at iteration 0 with a wrong answer.
+- `specnu.sparse` is for future large models; the pilot does not use it. Call `eigh_auto`, which
+  prefers shift-invert (scipy) when the matrix factorises cheaply: 0.8 s against 3.3 s for our
+  Jacobi-Davidson on a 98k rotor matrix. Jacobi-Davidson is for matrices on disk and for
+  diagonally dominant ones that cannot be factorised.
+- Plain `eigsh(A, which="SA")` can miss a level at exactly E = 0, such as J = 0. Use `eigh_auto`.
+- Interior levels of a matrix that cannot be factorised are slow and may not converge. A matrix
+  larger than RAM has not been tried.

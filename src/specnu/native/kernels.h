@@ -1,0 +1,39 @@
+// Shared declarations for the specnu native kernels. See kernels.cpp for the method.
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+#define SPECNU_ABI 1
+
+// Options for specnu_voigt_sum and specnu_minmax. 0 uses the faster leaf kernel as measured on an
+// i7-12700F: MASM for far (1-3% ahead), C++ for minmax (equal on long slices, ahead on short ones).
+enum { SPECNU_CPP = 1, SPECNU_ASM = 2 };
+
+enum Status { OK = 0, BAD_ARGUMENT = 1, NO_AVX2 = 2, NO_MEMORY = 3, NOT_SORTED = 4, NOT_FINITE = 5 };
+
+// ---- runtime.cpp: compiled for baseline x64, so it is safe to call on any CPU ----
+bool cpu_ok();                                              // AVX2 + FMA, enabled by the OS
+typedef void (*TaskFn)(void* ctx, int64_t index);
+// Runs fn(ctx, 0..tasks-1) on the calling thread plus up to threads-1 pool workers.
+void parallel_for(TaskFn fn, void* ctx, int64_t tasks, int threads);
+int p_core_threads();                                       // default thread count
+
+// ---- kernels.cpp: compiled with /arch:AVX2, only reached after cpu_ok() ----
+int voigt_sum_avx2(double x0, double dx, int64_t n, const double* freq, const double* intensity,
+                   int64_t m, double doppler, double lorentz, double* out, int threads, int options);
+void minmax_avx2(const double* y, int64_t n, int64_t bins, double* lo, double* hi, int threads,
+                 int options);
+
+// ---- leaf kernels with a MASM version (kernels.asm) and a C++ twin ----
+// far: for each k < 16, acc[k] += sum_j w[j] * u * P(u), u = 1 / ((x[k] - f[j])^2 + coef[0]),
+// P(u) = coef[1] + coef[2] u + ... Every coefficient is repeated 4 times and 32-byte aligned,
+// and so are x and acc.
+typedef void (*FarFn)(const double* x, const double* f, const double* w, size_t count,
+                      const double* coef, double* acc);
+// minmax: out[0], out[1] = min, max of y[0..n), n >= 16. NaN if any element is NaN.
+typedef void (*MinMaxFn)(const double* y, size_t n, double* out);
+extern "C" {
+void specnu_far0_asm(const double*, const double*, const double*, size_t, const double*, double*);
+void specnu_far4_asm(const double*, const double*, const double*, size_t, const double*, double*);
+void specnu_minmax_asm(const double*, size_t, double*);
+}

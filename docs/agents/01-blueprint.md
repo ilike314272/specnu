@@ -42,12 +42,15 @@ These defects give wrong numbers without any error message:
 
 ```
  browser (static HTML + JS, no build step)
-      |  HTTP + WebSocket, 127.0.0.1 only, per-launch token
+      |  HTTP + JSON, 127.0.0.1 only, per-launch token
  specnu.server     routes, jobs, security
  specnu.session    editable state, undo, assignments
  specnu.core       simulate, profile, fit      (pure functions, numpy/scipy)
  specnu.models     one Python class per molecular model
- specnu.io         data files, project files, .svw/.asn import
+ specnu.data       measured spectra
+ specnu.native     optional AVX2 / MASM kernels (numpy fallback)
+ specnu.sparse     eigensolver and disk-backed matrices for future large models
+ specnu.io         .svw/.asn import (not written yet)
 ```
 
 Dependencies point downwards only. `core`, `models` and `io` never import the server, so
@@ -56,12 +59,13 @@ the library works in scripts and notebooks with no UI.
 ```
 src/specnu/
   __init__.py            # Session, launch, register_model, list_models
-  core/{types,simulate,profile,fit,tracking,contour}.py
-  models/{base,registry,asymmetric_top,...}.py
-  io/{data,project,svw,asn,export}.py
-  session.py
-  server/{app,jobs,security,launch}.py
-  web/{index.html,app.js,style.css,vendor/}
+  __main__.py            # python -m specnu
+  core/{units,types,simulate,profile}.py
+  models/{base,asymmetric_top}.py
+  session.py  data.py  fit.py  server.py
+  native/{kernels.cpp,kernels.asm,runtime.cpp,build.py}
+  sparse/{solver,storage}.py
+  web/{index.html,app.js,plot.js,style.css}
 tests/
 ```
 
@@ -70,15 +74,17 @@ tests/
 | # | Decision | Reason |
 |---|---|---|
 | D1 | Models become Python classes; no DLL loading | DLLs are 32-bit Windows only |
-| D2 | FastAPI + uvicorn | Input validation, WebSocket and job progress without custom HTTP code |
-| D3 | Plain JS modules, with the plot library shipped in the package | Users need no Node; works offline |
+| D2 | Standard-library HTTP server, JSON, no framework (replaces FastAPI + uvicorn) | The user asked for few dependencies; numpy and scipy are the only ones |
+| D3 | Plain JS modules with our own canvas plot | Users need no Node; works offline |
 | D4 | Public frequencies are **absolute** (include Te) | The old mix of absolute and Te-relative values caused several bugs |
-| D5 | Correct physics by default; `profile="legacy"` only for comparison | Do not carry known errors forward |
+| D5 | Correct physics only; no legacy mode | User decision |
 | D6 | Native file is versioned JSON, data embedded | `.svw` has no version and stores absolute paths |
 | D7 | Recalculation and fits run on a worker thread with a cancel flag | Models defined in a notebook cannot always be sent to another process; LAPACK releases the GIL |
 | D8 | The server runs in a background thread | `launch()` must work inside Jupyter's own event loop |
 | D9 | A fit returns a result; the user accepts it separately | Fits never change the session silently |
 | D10 | Use scipy/numpy routines; do not translate the old numerical code | The old routines have bugs, and several resemble *Numerical Recipes* code, which has restrictive licence terms |
+| D11 | Native kernels are a plain C DLL loaded with ctypes, and optional | No Python ABI dependency; other systems use numpy |
+| D12 | BLAS runs on one thread; specnu threads over blocks | Threaded BLAS was 2.0-2.7x slower at n = 50-200 |
 
 ### What is dropped
 
@@ -123,7 +129,7 @@ expect agreement to about 1e-3 GHz, not exactly.
 |---|---|
 | The old models contain physics errors (see the author's notes, summarised in 02) | Do not treat old output as truth. Check against closed forms and PGOPHER |
 | Several versions of a model's source exist (Methoxy_Liu has about 19) | Confirm the version with the user before porting |
-| No source found for SOCJT (36 saved files) | Ask the user; otherwise those files can only be partly imported |
+| SOCJT is out of scope (user decision) | Its 36 saved files can only be partly imported |
 | The old `.svw` reader needs each model's array sizes | Store them in model metadata; require an exact end of file |
 | Tracking states between fit steps can swap levels | One-to-one overlap matching, with a warning on low overlap |
 | Third-party code in the old source | Confirm the right to publish ports under this repo's Apache 2.0 licence |
@@ -135,8 +141,8 @@ Work can start on phases 0 to 2 with the defaults below.
 | # | Question | Default if you don't say |
 |---|---|---|
 | Q1 | Which models do you need first? | By saved-file count: spin-rotation case B Watson (70), then Methoxy_Liu (19), C1 Watson (18) |
-| Q2 | Should results be correct, or match the old app? | Correct, with a legacy profile for comparison |
-| Q3 | Are the a/b/c weights intensities or dipole components? May they be negative? | Keep the old formula and mark it as unresolved |
+| Q2 | Should results be correct, or match the old app? | **Answered:** correct |
+| Q3 | Are the a/b/c weights intensities or dipole components? May they be negative? | **Resolved:** dipole components in debye, signed. The old formula is right: with real I^r eigenvectors a and b add coherently and c separately |
 | Q4 | May real spectra and assignments be committed as test data? | No: keep them in the ignored folder and skip those tests elsewhere |
-| Q5 | Do you have SOCJT source, and permission to publish ports of the group's models? | Port nothing to the public repo that you have not cleared |
+| Q5 | (SOCJT is dropped.) Do you have permission to publish ports of the group's models? | Port nothing to the public repo that you have not cleared |
 | Q6 | Are wavelengths in nm measured in air or vacuum? | Vacuum, as the old app assumes |

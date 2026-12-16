@@ -50,8 +50,8 @@ so do not port from them as if they were live: `SpecViewDoc1.cpp` (older copy), 
   (Audit), so make this a model attribute.
 - Kept if `BF*LS >= minimum intensity`, `|dJ| <= 1`, and `|dKa| < MaxDltK` (strictly less).
 - There is no partition function, so intensities are relative at each temperature.
-- **Open physics question (Q3):** a- and b-type amplitudes are added before squaring;
-  c-type is added after.
+- a- and b-type amplitudes are added before squaring and c-type after. This is correct for
+  real I^r eigenvectors, where the c amplitude is imaginary (Q3, resolved).
 
 ### Old "fast" modes: drop
 
@@ -191,7 +191,7 @@ them as a hint.
 | 4 | `Linear Doublet` | 16 | `specview_BAK/Model_Source/diat2.cpp` | |
 | 5 | `Asym.Rotor(&spin-rot.)` | 12 | `APP/AsyRot.cpp` | Small step from order 1 |
 | 6 | `AsySRcomplex`, `AsySRcomplex2stsMulti` | 13 | `SpecView_Models_Liu/` | Complex; in active use for alkoxy radicals according to the models' Readme |
-| ? | `SOCJT` | 36 | none found in C/C++ source | Ask the user |
+| ? | `SOCJT` | 36 | none found in C/C++ source | Dropped by the user |
 
 `Specview/GPT/` holds 2022-2024 rewrites of `Methoxy_Liu` and `AsySRcomplex2stsMulti`. The
 "fully optimized" one has 251 lines against 2,924 in the original, so assume it is
