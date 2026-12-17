@@ -50,6 +50,17 @@ Useful methods: `undo()`, `redo()`, `assignments()`, `update_assignment()`,
 `remove_assignments()`, `remove_data()`. `s.state` is a copy of all settings. A value that is not
 allowed raises an error that names the field, and changes nothing.
 
+## Old SpecView files
+
+```python
+s = specnu.Session.load("old.svw")          # or an .asn file
+print(*s.notes, sep="\n")                   # what was changed, and what differs
+
+from specnu import legacy
+doc = legacy.read("old.svw")                # the numbers in the file, not converted
+doc.model, doc.ground, doc.lines
+```
+
 ## Saved calculations
 
 Slow simulations are stored in a small database and reused. A change to a model's code makes its
@@ -77,7 +88,7 @@ The list must contain every input that `compute` uses.
 
 ## Very large matrices
 
-`specnu.sparse` finds a few eigenvalues of large symmetric or Hermitian sparse matrices. The two
+`specnu.sparse` finds a few eigenvalues of large symmetric or Hermitian sparse matrices. The
 models do not need it.
 
 ```python
@@ -105,7 +116,28 @@ Write a class with the members listed in
 specnu.register_model(MyModel())
 ```
 
-It then appears in the **Model** menu. The shorter of the two built-in models,
+It then appears in the **Model** menu. Two things make a model fast:
+
+- **`operators(...)`** gives the dipole operator between two blocks as sparse matrices. With it the
+  line list is calculated by the compiled code. `core.blocks.strengths` turns the same matrices into
+  `strengths(...)`.
+- **`core.blocks.solve_blocks`** diagonalises many small matrices at once on the P-cores.
+
+Both fall back to numpy if the compiled part is missing.
+
+The simplest built-in model,
 [`asymmetric_top.py`](../src/specnu/models/asymmetric_top.py), is a good pattern. Its tests in
 [`tests/test_core.py`](../tests/test_core.py) show what to check: symmetry, known formulas, and
 derivatives against small steps.
+
+## Speed
+
+```
+python -m specnu.native.build               build the compiled part (Windows, Visual Studio C++ tools)
+python -m specnu.bench                      measure this computer, about four minutes
+python -m specnu.bench --only "line list"   only some cases
+python -m specnu.bench --json result.json   keep all numbers
+```
+
+`specnu.native.info()` tells whether the compiled part is in use and, if not, why. Set
+`SPECNU_NATIVE=0` to do without it. Results: [Benchmarks](benchmarks.md).

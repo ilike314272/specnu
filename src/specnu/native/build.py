@@ -11,6 +11,7 @@ import platform
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = pathlib.Path(__file__).resolve().parent
 DLL = HERE / "specnu_native.dll"
@@ -73,19 +74,29 @@ def build(target: pathlib.Path = DLL) -> pathlib.Path:
 
         run("ml64", "/nologo", "/c", "/Fokernels_asm.obj", HERE / "kernels.asm")
         run(*CL, "/arch:AVX2", "/Fokernels.obj", HERE / "kernels.cpp")
+        for name in ("lines", "blocks"):
+            run(*CL, "/arch:AVX2", f"/Fo{name}.obj", HERE / f"{name}.cpp")
         run(*CL, "/Foruntime.obj", HERE / "runtime.cpp")
         out = pathlib.Path(tmp, DLL.name)
         run("link", "/nologo", "/DLL", "/Brepro", "/INCREMENTAL:NO", "/OPT:REF", "/OPT:ICF",
-            f"/OUT:{out}", "kernels.obj", "runtime.obj", "kernels_asm.obj", "advapi32.lib")
+            f"/OUT:{out}", "kernels.obj", "lines.obj", "blocks.obj",
+            "runtime.obj", "kernels_asm.obj", "advapi32.lib")
         part = target.with_suffix(".tmp")
         try:
             part.write_bytes(out.read_bytes())
+            for old in target.parent.glob(target.stem + ".*.old"):
+                try:
+                    old.unlink()
+                except PermissionError:     # still in use
+                    pass
+            if target.exists():             # a loaded DLL can be renamed, but not replaced
+                target.rename(target.with_name(f"{target.stem}.{time.time_ns()}.old"))
             os.replace(part, target)
         except PermissionError as e:
             part.unlink(missing_ok=True)
             raise BuildError(f"Compiled, but {target} cannot be replaced ({e.strerror}). It is "
-                             "probably loaded by a running specnu or Python process. Close that "
-                             "process and build again.") from e
+                             "probably in use. Close other specnu and Python processes and build "
+                             "again.") from e
     return target
 
 

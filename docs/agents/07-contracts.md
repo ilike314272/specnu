@@ -10,6 +10,8 @@ first, then the code. Runtime dependencies are numpy and scipy only.
 | Core, model, session | `core/`, `models/`, `session.py` |
 | Native kernels | `native/` |
 | Data and fit | `data.py`, `fit.py` |
+| Old files | `legacy.py` |
+| Benchmarks | `bench.py`, results in `docs/benchmarks/` |
 | Server | `server.py`, `__main__.py` |
 | Web page | `web/` |
 | Sparse eigensolver | `sparse/` |
@@ -23,13 +25,40 @@ def available() -> bool          # False if the DLL is missing, broken or the CP
 def info() -> dict               # compiler, threads, cpu features, large_pages: bool, reason
 def voigt_sum(x0, dx, n, freq, intensity, doppler, lorentz) -> ndarray   # float64, length n
 def minmax(y, bins) -> (min, max)            # slice b starts at int(len(y)*b/bins)
+def line_list(lower, upper, pairs, terms, *, weight, origin, kt, cutoff, noise, max_lines)
+    -> (freq, intensity, pair, lower column, upper column, strongest)
+def eigh_blocks(jobs) -> [(energies, vectors, expectation values)]
 ```
 
 - Widths are HWHM. `freq` is sorted. Either width may be 0, not both. Profiles have unit area.
   Full Lorentzian wings: the result must match the numpy fallback to 1e-6 of the peak.
+- `line_list` may return lines at or below the cutoff; `core.simulate` filters and sorts them.
+  Raises `TooManyLines`. `eigh_blocks` is used through `core.blocks.solve_blocks`.
+- `kernels.h` declares the structs and `SPECNU_ABI`. Change it together with `_ABI` in `__init__.py`.
 - A plain C ABI DLL called through `ctypes`, so it does not depend on the Python version and
   releases the GIL. Missing DLL means the numpy path, never an error.
 - Build: `python -m specnu.native.build`.
+
+## Models
+
+`models/base.py` describes the class. Beyond the first version:
+
+- `Constant.kind` is `energy` (converted with the units, can be fitted), `number` or `count` (integer
+  with limits). `Constant.excited` is a default for the excited state.
+- Optional `operators(lower, b_lo, upper, b_up, dipole)` gives `[(weight, csr, row, column, group)]`.
+  The native line list needs it.
+- Optional `dipole(mu, lower, upper)` turns the three components and the constants of both states
+  into what `operators` and `strengths` receive.
+
+## `specnu.legacy`
+
+```python
+def read(source) -> Document                 # as stored; path or bytes
+def open_legacy(source) -> (Session, notes)  # converted and compared with the stored energies
+def is_legacy(data, name="") -> bool
+```
+
+`Session.load(path)` and `Session.open_bytes(data, name)` use it; the notes are in `session.notes`.
 
 ## `specnu.data`
 
@@ -83,7 +112,7 @@ it from the address bar, keeps it in `sessionStorage`, and sends it as `X-Specnu
 | POST `/api/assignments/remove` | `{ids: [...]}` | state document |
 | POST `/api/fit` | `{}` | `{"fit": FitResult.to_dict(), "summary": str}` |
 | POST `/api/fit/accept` | | state document |
-| POST `/api/open` | body = project file bytes | state document |
+| POST `/api/open` | query `name`; body = project, `.svw` or `.asn` file bytes | state document with `notes`, a list of texts |
 | GET `/api/export/<kind>` | `spectrum` (`lo, hi, points`), `lines`, `assignments`, `project` | file download |
 
 State document:
@@ -96,7 +125,7 @@ State document:
    "params": {"temperature": 10.0, "jmax": 15, "doppler": 0.01, "lorentz": 0.005,
               "cutoff": 0.0001, "mu_a": 0.0, "mu_b": 1.0, "mu_c": 0.0}},
  "model": {"name": "", "title": "", "qn_names": ["J","Ka","Kc"],
-           "constants": [{"name": "A", "help": ""}]},
+           "constants": [{"name": "A", "help": "", "kind": "energy"}]},
  "models": [{"name": "", "title": ""}],
  "param_limits": {"temperature": [0.001, 100000.0]},
  "datasets": [{"id": "", "name": "", "n": 0, "x_min": 0, "x_max": 0, "skipped": 0}],

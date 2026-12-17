@@ -15,10 +15,10 @@ import weakref
 import numpy as np
 
 _DLL = pathlib.Path(__file__).with_name("specnu_native.dll")
-_ABI = 1
+_ABI = 2
 _CPP, _ASM = 1, 2               # force the C++ or the MASM leaf kernels; 0 = the faster one
 _LARGE_MIN = 16 << 20           # bytes; smaller outputs gain nothing from large pages
-_BAD_ARGUMENT, _NO_AVX2, _NO_MEMORY, _NOT_SORTED, _NOT_FINITE = range(1, 6)
+_BAD_ARGUMENT, _NO_AVX2, _NO_MEMORY, _NOT_SORTED, _NOT_FINITE, _TOO_MANY, _DIVERGED = range(1, 8)
 
 _lock = threading.Lock()
 _state: tuple | None = None     # (dll or None, reason), set on first use
@@ -44,6 +44,10 @@ def _open(path) -> tuple:
                 ("cpu_ok", i32, []), ("shutdown", None, []),
                 ("voigt_sum", i32, [f64, f64, i64, ptr, ptr, i64, f64, f64, ptr, i32, i32]),
                 ("minmax", i32, [ptr, i64, i64, ptr, ptr, i32, i32]),
+                ("lines", i32, [ptr, ptr, ptr, i64, ptr, f64, f64, f64, f64, i64, i32, i32,
+                                ptr, ptr, ptr]),
+                ("lines_copy", None, [ptr] * 6), ("lines_free", None, [ptr]),
+                ("blocks", i32, [ptr, i64, ptr, ptr, i32]),
                 ("alloc", ptr, [ctypes.c_size_t, ctypes.POINTER(i32)]), ("free", None, [ptr]),
                 ("info", None, [ctypes.c_char_p, ctypes.c_size_t])]:
             fn = getattr(dll, "specnu_" + name)
@@ -169,3 +173,139 @@ def minmax(y, bins, *, _threads=0, _options=0) -> tuple[np.ndarray, np.ndarray]:
     if bins and dll.specnu_minmax(_ptr(y), len(y), bins, _ptr(lo), _ptr(hi), _threads, _options):
         raise ValueError("Bad arguments for minmax.")
     return lo, hi
+
+
+# ---- line list and eigenvalues: structs of kernels.h ------------------------------------------
+
+_i, _p, _d = np.int64, np.uintp, np.float64
+_VECTORS = np.dtype([("v", _p), ("rows", _i), ("cols", _i), ("row_step", _i), ("col_step", _i),
+                     ("imag", _i), ("energy", _p), ("weight", _p)])
+_TERM = np.dtype([("weight", _d), ("indptr", _p), ("indices", _p), ("data", _p), ("rows", _i),
+                  ("row0", _i), ("col0", _i), ("group", _i)])
+_BLOCK = np.dtype([("n", _i), ("count", _i), ("at", _p), ("re", _p), ("im", _p), ("e_count", _i),
+                   ("e_sets", _i), ("e_at", _p), ("e_re", _p), ("e_im", _p), ("energy", _p),
+                   ("vectors", _p), ("expect", _p)])
+
+
+class TooManyLines(ValueError):
+    pass
+
+
+def _vectors(levels, weight=None):
+    rows = []
+    e = levels.energy
+    for b, v in enumerate(levels.vectors):
+        at = 8 * int(levels.offset[b])
+        if v.dtype not in (np.float64, np.complex128) or v.ndim != 2:
+            raise ValueError("Eigenvectors must be float64 or complex128 matrices.")
+        rows.append((_ptr(v), *v.shape, v.strides[0] // 8, v.strides[1] // 8,
+                     int(v.dtype.kind == "c"), _ptr(e) + at,
+                     _ptr(weight) + at if weight is not None else 0))
+    return np.array(rows, _VECTORS)
+
+
+def line_list(lower, upper, pairs, terms, *, weight, origin, kt, cutoff, noise, max_lines,
+              _threads=0, _options=0):
+    """Lines of all block pairs: (freq, intensity, pair, lower column, upper column, strongest).
+
+    `pairs` is an int64 array of rows (lower block, upper block, first term, number of terms) and
+    `terms` a list of (weight, csr matrix, row, column, group). The intensity is
+    weight[lower level] * S * nu * (1 - exp(-nu/kt)). Lines at or below `cutoff` times the
+    strongest may or may not be among the result.
+    """
+    dll = _need()
+    weight = np.require(weight, np.float64, "C")
+    low, up = _vectors(lower, weight), _vectors(upper)
+    pairs = np.require(pairs, np.int64, "C").reshape(-1, 4)
+    table = np.array([(w, *_pointers(m), m.shape[0], r, c, g) for w, m, r, c, g in terms], _TERM)
+    if len(pairs) and not ((pairs[:, :2] >= 0).all() and pairs[:, 0].max() < len(low)
+                           and pairs[:, 1].max() < len(up)
+                           and (pairs[:, 2] >= 0).all() and (pairs[:, 2:].sum(1) <= len(table)).all()):
+        raise ValueError("A pair refers to a block or term that does not exist.")
+    for (i, j, first, n) in pairs.tolist():     # a wrong operator must not read out of bounds
+        for _, m, r, c, _ in terms[first:first + n]:
+            if r + m.shape[0] > low["rows"][i] or c + m.shape[1] > up["rows"][j]:
+                raise ValueError("The dipole operator does not fit the eigenvectors.")
+    handle, count, best = ctypes.c_void_p(), ctypes.c_int64(), ctypes.c_double()
+    status = dll.specnu_lines(_ptr(low), _ptr(up), _ptr(pairs), len(pairs), _ptr(table), origin, kt,
+                              cutoff, noise, max_lines, _threads, _options, ctypes.byref(handle),
+                              ctypes.byref(count), ctypes.byref(best))
+    if status == _TOO_MANY:
+        raise TooManyLines
+    if status == _NO_MEMORY:
+        raise MemoryError("Not enough memory for the line list.")
+    if status:
+        raise ValueError("Bad arguments for the line list.")
+    try:
+        n = count.value
+        freq, intensity = np.empty(n), np.empty(n)
+        pair, i, j = (np.empty(n, np.int32) for _ in range(3))
+        dll.specnu_lines_copy(handle, *map(_ptr, (freq, intensity, pair, i, j)))
+    finally:
+        dll.specnu_lines_free(handle)
+    return freq, intensity, pair, i, j, best.value
+
+
+def _pointers(m):
+    """Addresses of the three arrays of a CSR matrix with 32-bit indices."""
+    found = getattr(m, "_specnu", None)
+    if found is None:
+        if m.format != "csr" or m.indices.dtype != np.int32 or m.indptr.dtype != np.int32 \
+                or m.data.dtype != np.float64:
+            raise ValueError("Dipole operators must be real CSR matrices with 32-bit indices.")
+        m.check_format(full_check=True)
+        found = m._specnu = _ptr(m.indptr), _ptr(m.indices), _ptr(m.data)
+    return found
+
+
+_lapack_at: dict = {}
+
+
+def _lapack():
+    """Addresses of dsyevd and zheevd in the LAPACK that scipy uses."""
+    if not _lapack_at:
+        from scipy.linalg import cython_lapack
+        name, get = ctypes.pythonapi.PyCapsule_GetName, ctypes.pythonapi.PyCapsule_GetPointer
+        name.restype, name.argtypes = ctypes.c_char_p, [ctypes.py_object]
+        get.restype, get.argtypes = ctypes.c_void_p, [ctypes.py_object, ctypes.c_char_p]
+        for f in ("dsyevd", "zheevd"):
+            capsule = cython_lapack.__pyx_capi__[f]
+            _lapack_at[f] = get(capsule, name(capsule))
+    return _lapack_at["dsyevd"], _lapack_at["zheevd"]
+
+
+def eigh_blocks(jobs, *, _threads=0):
+    """Eigenvalues, eigenvectors and expectation values of many Hermitian matrices.
+
+    Each job is (n, at, values, e_at, e_values): H.flat[at] += values, with at least the lower
+    triangle, and e_values of shape (matrices, len(e_at)) for the expectation values. The caller
+    has to limit the BLAS to one thread.
+    """
+    dll = _need()
+    rows, out, keep = [], [], []
+    for n, at, values, e_at, e_values in jobs:
+        cplx = values.dtype.kind == "c"
+        at, e_at = np.require(at, np.int64, "C"), np.require(e_at, np.int64, "C")
+        re = np.require(values.real, np.float64, "C")
+        im = np.require(values.imag, np.float64, "C") if cplx else None
+        e_re = np.require(e_values.real, np.float64, "C")
+        e_im = np.require(e_values.imag, np.float64, "C") if e_values.dtype.kind == "c" else None
+        for a, v in ((at, re), (e_at, e_re)):
+            if v.shape[-1] != len(a) or len(a) and not 0 <= a.min() <= a.max() < n * n:
+                raise ValueError("An element lies outside the matrix.")
+        if e_im is not None and not cplx:
+            e_im = None         # the expectation value of an imaginary part vanishes
+        w, v, e = np.empty(n), np.empty((n, n), complex if cplx else float), np.empty((len(e_re), n))
+        keep.append((at, re, im, e_at, e_re, e_im))
+        out.append((w, v, e))
+        rows.append((n, len(at), _ptr(at), _ptr(re), 0 if im is None else _ptr(im), len(e_at),
+                     len(e_re), _ptr(e_at), _ptr(e_re), 0 if e_im is None else _ptr(e_im),
+                     _ptr(w), _ptr(v), _ptr(e)))
+    table = np.array(rows, _BLOCK)
+    table = table[np.argsort(-table["n"], kind="stable")]       # large ones first, to end together
+    status = dll.specnu_blocks(_ptr(table), len(table), *_lapack(), _threads)
+    if status == _NO_MEMORY:
+        raise MemoryError("Not enough memory for the levels.")
+    if status:
+        raise np.linalg.LinAlgError("Eigenvalues did not converge")
+    return out

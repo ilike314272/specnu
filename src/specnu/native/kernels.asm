@@ -187,4 +187,62 @@ store:
     ret
 specnu_minmax_asm ENDP
 
+; c[6][8] += sum over p < kc of a[p][6] (column) * b[p][8] (row): the core of the matrix product.
+;   rcx kc   rdx a   r8 b   r9 c   [rsp+40] distance between the rows of c in doubles
+; 12 accumulators keep both FMA ports of a P-core busy (latency 4, two per cycle).
+GEMM_ROW MACRO i, lo, hi, tmp
+    vbroadcastsd tmp, qword ptr [rdx + 8 * i]
+    vfmadd231pd lo, tmp, ymm0
+    vfmadd231pd hi, tmp, ymm1
+ENDM
+GEMM_ADD MACRO lo, hi
+    vaddpd  lo, lo, [r9]
+    vaddpd  hi, hi, [r9 + 32]
+    vmovupd [r9], lo
+    vmovupd [r9 + 32], hi
+    add     r9, r10
+ENDM
+specnu_gemm_asm PROC FRAME
+    SAVE_XMM 168, 15
+    mov     r10, [rsp + 168 + 40]
+    shl     r10, 3
+    vxorpd  ymm4, ymm4, ymm4
+    vxorpd  ymm5, ymm5, ymm5
+    vxorpd  ymm6, ymm6, ymm6
+    vxorpd  ymm7, ymm7, ymm7
+    vxorpd  ymm8, ymm8, ymm8
+    vxorpd  ymm9, ymm9, ymm9
+    vxorpd  ymm10, ymm10, ymm10
+    vxorpd  ymm11, ymm11, ymm11
+    vxorpd  ymm12, ymm12, ymm12
+    vxorpd  ymm13, ymm13, ymm13
+    vxorpd  ymm14, ymm14, ymm14
+    vxorpd  ymm15, ymm15, ymm15
+    test    rcx, rcx
+    jz      add_up
+    align 16
+next_p:
+    vmovapd ymm0, [r8]
+    vmovapd ymm1, [r8 + 32]
+    GEMM_ROW 0, ymm4, ymm5, ymm2
+    GEMM_ROW 1, ymm6, ymm7, ymm3
+    GEMM_ROW 2, ymm8, ymm9, ymm2
+    GEMM_ROW 3, ymm10, ymm11, ymm3
+    GEMM_ROW 4, ymm12, ymm13, ymm2
+    GEMM_ROW 5, ymm14, ymm15, ymm3
+    add     rdx, 48
+    add     r8, 64
+    dec     rcx
+    jnz     next_p
+add_up:
+    GEMM_ADD ymm4, ymm5
+    GEMM_ADD ymm6, ymm7
+    GEMM_ADD ymm8, ymm9
+    GEMM_ADD ymm10, ymm11
+    GEMM_ADD ymm12, ymm13
+    GEMM_ADD ymm14, ymm15
+    RESTORE_XMM 168, 15
+    ret
+specnu_gemm_asm ENDP
+
 END

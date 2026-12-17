@@ -1,5 +1,7 @@
 from .asymmetric_top import AsymmetricTop
 from .base import Constant, Model
+from .doublet import CoupledStates, SpinRotationC1
+from .linear import LinearDoublet
 from .spin_rotation import SpinRotation
 
 _registry: dict[str, Model] = {}
@@ -23,5 +25,8 @@ def list_models() -> list[str]:
 
 register_model(AsymmetricTop())
 register_model(SpinRotation())
+register_model(SpinRotationC1())
+register_model(CoupledStates())
+register_model(LinearDoublet())
 
 __all__ = ["Constant", "Model", "get_model", "list_models", "register_model"]

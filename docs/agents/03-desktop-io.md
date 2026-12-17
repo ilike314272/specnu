@@ -86,7 +86,8 @@ Reader rules:
 | `Asym.Rotor(&spin-rot.) case B Watson` | 15 | 15 | 16 | Tested: 70 of 70 files parse exactly |
 | `Methoxy_Liu` (excited type 1, ground type 0) | 24 | 28 | 51 | Tested on one file |
 
-An audit agent could not fit 18 other distinct files, mostly SOCJT and "Linear singlets".
+As built: `legacy.py`. Its `LAYOUTS` has the counts of all models that open, and
+[08-reference-models.md](08-reference-models.md) lists the files that do not.
 
 ### Experimental data
 
@@ -100,7 +101,7 @@ rows skipped. Reject files with no usable rows.
 ### `.asn` assignment export: import and export
 
 The old app only writes this format. Importing it recovers published work and supplies test
-cases.
+cases. As built, `legacy.py` reads it; nothing writes it.
 
 ```
 Model: <name>

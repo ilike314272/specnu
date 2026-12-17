@@ -13,19 +13,19 @@ blocks have Ka + Kc = J + 1.
 """
 from __future__ import annotations
 
-import os
-from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 
 import numpy as np
-from scipy.linalg import eigh_tridiagonal
+import scipy.sparse as sp
 
 from ..core.blas import one_thread
+from ..core.blocks import real_csr, solve_blocks, strengths
 from ..core.types import Levels
 from .base import Constant
 
 A, B, C, DJ, DJK, DK, dJ, dK = range(8)
 _SQ2 = np.sqrt(0.5)
-_pool = ThreadPoolExecutor(min(8, os.cpu_count() or 1), thread_name_prefix="specnu-block")
+_NONE = np.empty(0, np.int64)
 
 
 def _ladder2(J, K):
@@ -46,33 +46,72 @@ def _off(J, K, c):
         * _ladder2(J, K)
 
 
-def _solve_block(J, c):
-    """Energies and |K> vectors for one J, ordered Ka ascending then Kc descending."""
+@lru_cache(1024)
+def _wang(J):
+    """What does not depend on the constants for one J: the elements that the four Wang blocks
+    take from the diagonal and from <K+2|H|K>, and how to return to signed K."""
     n = 2 * J + 1
-    energy, vec = np.empty(n), np.zeros((n, n))
+    at, diag, off, factor, ranks = [], [], [], [], []
+    rows, cols, amounts, start = [], [], [], 0
     for parity in (0, 1):
         for sign in (1, -1):
-            K = np.arange(parity if parity or sign > 0 else 2, J + 1, 2, dtype=float)
+            K = np.arange(parity if parity or sign > 0 else 2, J + 1, 2)
             if not len(K):
                 continue
-            d, e = _diag(J, K * K, c), _off(J, K[:-1], c)
-            if parity == 0 and sign > 0 and len(e):
-                e[0] *= np.sqrt(2.0)                    # |0> couples to both |2> and |-2>
-            if parity == 1:
-                d[0] += sign * _off(J, -1.0, c)         # <1|H|-1>
-            w, v = eigh_tridiagonal(d, e) if len(d) > 1 else (d, np.ones((1, 1)))
-            k = K.astype(int)
-            rank = 2 * k - J + (J if sign > 0 else J - 1)
-            # rank = Ka - Kc + J with Kc = J - Ka ("+") or J + 1 - Ka ("-")
-            energy[rank] = w
-            full = np.zeros((n, len(k)))
-            full[J + k] = v * _SQ2
-            full[J - k] = sign * v * _SQ2
+            i = start + np.arange(len(K))
+            f = np.ones(len(K) - 1)
             if parity == 0 and sign > 0:
-                full[J] = v[0]
-            full *= np.where(full[np.abs(full).argmax(0), np.arange(len(k))] < 0, -1.0, 1.0)
-            vec[:, rank] = full
-    return energy, vec
+                f[:1] = np.sqrt(2.0)                    # |0> couples to both |2> and |-2>
+            at += [i * (n + 1), i[1:] * n + i[:-1]]
+            diag.append(K)
+            off.append(K[:-1])
+            factor.append(f)
+            if parity == 1:                             # <1|H|-1>
+                at.append(i[:1] * (n + 1))
+                off.append(np.array([-1]))
+                factor.append(np.array([float(sign)]))
+            # rank = Ka - Kc + J with Kc = J - Ka ("+") or J + 1 - Ka ("-")
+            ranks.append(2 * K - J + (J if sign > 0 else J - 1))
+            w = np.where(K == 0, 0.5, _SQ2)
+            rows += [J + K, J - K]
+            cols += [i, i]
+            amounts += [w, sign * w]
+            start += len(K)
+    # elements in the order in which at lists them
+    kind = np.concatenate([np.full(len(a), k) for a, k in zip(at, _kinds(J))])
+    U = sp.csr_matrix((np.concatenate(amounts), (np.concatenate(rows), np.concatenate(cols))), (n, n))
+    return (np.concatenate(at), kind, np.concatenate(diag).astype(float),
+            np.concatenate(off).astype(float), np.concatenate(factor), U, ranks)
+
+
+def _kinds(J):
+    """0 for a diagonal, 1 for an off-diagonal piece, in the order of :func:`_wang`."""
+    out = []
+    for parity in (0, 1):
+        for sign in (1, -1):
+            if (parity if parity or sign > 0 else 2) <= J:
+                out += [0, 1] + [1] * parity
+    return out
+
+
+def _job(J, c):
+    at, kind, K, k, factor, _, _ = _wang(J)
+    values = np.empty(len(at))
+    values[kind == 0] = _diag(J, K * K, c)
+    values[kind == 1] = _off(J, k, c) * factor
+    return 2 * J + 1, at, values, _NONE, np.empty((0, 0))
+
+
+def _order(J, energy, v):
+    """Energies and |K> vectors for one J, ordered Ka ascending then Kc descending."""
+    *_, U, ranks = _wang(J)
+    of, start = np.empty(2 * J + 1, int), 0
+    for rank in ranks:          # every Wang block on its own in the order of energy
+        of[rank] = start + np.argsort(energy[start:start + len(rank)], kind="stable")
+        start += len(rank)
+    v = (U @ v)[:, of]
+    v *= np.where(v[np.abs(v).argmax(0), np.arange(len(of))] < 0, -1.0, 1.0)
+    return energy[of], v
 
 
 def _cg(J, K, q, J2):
@@ -103,6 +142,21 @@ def _cg(J, K, q, J2):
     return np.where(ok, np.nan_to_num(r), 0.0)
 
 
+def _cg_matrix(J, q, J2):
+    """<J K|...|J2 K+q> in the basis K = -J..J."""
+    K = np.arange(-J, J + 1)
+    ok = np.abs(K + q) <= J2
+    return sp.csr_matrix((_cg(J, K[ok], q, J2), (np.flatnonzero(ok), K[ok] + q + J2)),
+                         (2 * J + 1, 2 * J2 + 1))
+
+
+@lru_cache(2048)
+def _dipole(J, J2):
+    """sqrt(2J+1) <J K|phi_Zg|J2 K'> for g = a, b, c; the one for c without its factor i."""
+    z, m, p = (np.sqrt(2 * J + 1) * _cg_matrix(J, q, J2) for q in (0, -1, 1))
+    return real_csr(z), real_csr(_SQ2 * (m - p)), real_csr(_SQ2 * (m + p))
+
+
 class AsymmetricTop:
     name = "asymmetric-top"
     title = "Asymmetric top"
@@ -122,8 +176,8 @@ class AsymmetricTop:
     def levels(self, constants, jmax):
         c = np.asarray(constants, float)
         Js = range(int(jmax) + 1)
-        solve = map if jmax < 20 else _pool.map
-        blocks = list(solve(lambda J: _solve_block(J, c), Js))
+        blocks = [_order(J, w, v)
+                  for J, (w, v, _) in zip(Js, solve_blocks([_job(J, c) for J in Js]))]
         J = np.repeat(np.arange(jmax + 1), 2 * np.arange(jmax + 1) + 1)
         i = np.arange(len(J)) - J * J                       # rank within the block
         qn = np.column_stack([J, (i + 1) // 2, (2 * J - i + 1) // 2]).astype(np.int32)
@@ -135,39 +189,15 @@ class AsymmetricTop:
         return [(j, k) for j in range(len(lower.vectors)) for k in (j - 1, j, j + 1)
                 if 0 <= k < n and j + k > 0]
 
+    def operators(self, lower, b_lo, upper, b_up, dipole):
+        """The dipole operator; `dipole` is (mu_a, mu_b, mu_c) in D. phi_c is imaginary in this
+        phase convention, so the a and b amplitudes interfere while c contributes separately."""
+        return [(mu, m, 0, 0, g) for mu, m, g in zip(dipole, _dipole(b_lo, b_up), (0, 0, 1)) if mu]
+
     def strengths(self, lower, b_lo, upper, b_up, dipole):
-        """(2J+1) |sum_g mu_g <lower|phi_Zg|upper>|^2 for real eigenvectors.
-
-        phi_c is imaginary in this phase convention, so the a and b amplitudes add
-        coherently while c contributes separately. `dipole` is (mu_a, mu_b, mu_c) in D.
-        """
-        J, J2 = b_lo, b_up
-        Vl, Vu = lower.vectors[b_lo], upper.vectors[b_up]
-        K = np.arange(-J, J + 1)
-
-        def op(q):
-            """<K+q| basis rows of Vu, weighted by the Clebsch-Gordan coefficient."""
-            row = K + q + J2
-            ok = (row >= 0) & (row < 2 * J2 + 1)
-            out = np.zeros((2 * J + 1, Vu.shape[1]))
-            out[ok] = Vu[row[ok]] * _cg(J, K[ok], q, J2)[:, None]
-            return out
-
-        mu_a, mu_b, mu_c = dipole
-        re = np.zeros((2 * J + 1, Vu.shape[1]))
-        im = None
-        if mu_a:
-            re += mu_a * op(0)
-        if mu_b or mu_c:
-            m, p = op(-1), op(1)
-            if mu_b:
-                re += mu_b * _SQ2 * (m - p)
-            if mu_c:
-                im = mu_c * _SQ2 * (m + p)
-        S = (Vl.T @ re) ** 2
-        if im is not None:
-            S += (Vl.T @ im) ** 2
-        return (2 * J + 1) * S
+        """(2J+1) |sum_g mu_g <lower|phi_Zg|upper>|^2 for real eigenvectors."""
+        return strengths(self.operators(lower, b_lo, upper, b_up, dipole),
+                         lower.vectors[b_lo], upper.vectors[b_up])
 
     def derivatives(self, levels, index):
         """Hellmann-Feynman derivatives; exact because H is linear in the constants."""

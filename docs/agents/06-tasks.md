@@ -65,17 +65,18 @@ Status (2026-12-16): `[x]` done and tested on Windows only. `[~]` partly done, s
 
 ## Phase 3: priority model and old files (docs 02 section 6, 03 section 2)
 
-- [ ] **T3.1** `io/svw.py`.
+- [x] **T3.1** `legacy.py`, documents.
   *Accept:* all 70 priority-model files end exactly at end of file; a synthetic int64 file
   loads; truncated and random input raise a clean error and never hang.
-- [ ] **T3.2** `io/asn.py` reader.
+  *Note:* 80 distinct files open. Methoxy, SOCJT, multistate, singlet and triplet files are refused (08).
+- [x] **T3.2** `legacy.py`, assignment lists.
   *Accept:* parses the reference case: 15 + 15 constants, units GHz, Te 802790.415272.
 - [x] **T3.3** Port `Asym.Rotor(&spin-rot.) case B Watson`. First compare its two source
   versions and record the differences.
   *Accept:* model suite passes; with all spin-rotation constants zero it reduces to the pilot
   model; simulated positions of the reference case match to 1e-3 GHz.
   *Note:* positions match to 0.011 GHz, not 1e-3, because the old model lacks one element (05, N16).
-  Dz, Dx and D3 are left out: they are 0 in all 70 files.
+  Dz, Dx and D3 are in `spin-rotation-c1`.
 
 ## Phase 4: data, assignment, fit (docs 02 section 3, 04)
 
@@ -100,7 +101,8 @@ Status (2026-12-16): `[x]` done and tested on Windows only. `[~]` partly done, s
 
 One task per model, in the order of 02 section 6 or as the user decides (Q1).
 
-- [ ] **T5.x** Port `<model>`.
+- [x] **T5.1** `spin-rotation-c1`, `coupled-states`, `linear-doublet`. See 08 for their tests.
+- [ ] **T5.x** Port `<model>`: Methoxy, multistate, singlet and triplet linear molecules.
   *Accept:* source version confirmed with the user; model suite passes; known physics doubts
   recorded in the docstring; `.svw` sizes added to its metadata.
 
@@ -119,12 +121,18 @@ One task per model, in the order of 02 section 6 or as the user decides (Q1).
 
 - Build the kernels with `python -m specnu.native.build` (needs MSVC; `src` on `PYTHONPATH` or
   the package installed). `SPECNU_NATIVE=0` turns them off.
-- 1837 lines, full range: trace 0.3 ms native, 2.2 s numpy. Kernel accuracy 8e-9 of the peak.
+- Measure with `python -m specnu.bench`. Results are in [../benchmarks.md](../benchmarks.md); run it
+  again after changing a kernel. The accuracy of the Voigt kernel is 8e-9 of the peak.
+- Line list: `native/lines.cpp`. Levels: `native/blocks.cpp`, which calls scipy's own LAPACK through
+  function pointers. Both give the same bits for any number of threads.
+- What is left of a step: mostly LAPACK in the levels, then Python around it.
+- The build renames a DLL that is in use to `*.old` and deletes it at a later build.
 - MASM and C++ intrinsics came out equal within a few percent. P-cores only is the default;
   adding E-cores was slower for most jobs.
 - Large pages need the "Lock pages in memory" right, which is off by default on Windows. That
   path is written but has never run. Without the right, normal pages are used.
-- MKL is not used: nothing measured so far needs it.
+- MKL is not used: its `dsyevd` was about 10 % faster than scipy's OpenBLAS for n = 300 to 480, and
+  equal below 30.
 - The archived Jacobi-Davidson solver (`archive-main/`) solves a correction equation whose
   solution is the current vector, so it stops at iteration 0 with a wrong answer.
 - `specnu.sparse` is for future large models; the pilot does not use it. Call `eigh_auto`, which

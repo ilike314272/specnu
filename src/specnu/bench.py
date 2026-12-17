@@ -1,0 +1,316 @@
+"""Benchmarks: ``python -m specnu.bench [--quick] [--only TEXT] [--markdown] [--json FILE]``.
+
+Every case runs up to three ways: the numpy version, the native code on one thread and the native
+code on all P-cores. Each is repeated for a while and the fastest run counts, because everything
+that disturbs a run makes it slower; the median is in the JSON file. The cache on disk is not
+used. The numpy version of the levels also runs on several threads. Nothing here runs on the graphics card, whose name is recorded only to describe the machine.
+"""
+from __future__ import annotations
+
+import argparse
+import functools
+import json
+import os
+import platform
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+import numpy as np
+
+from . import Session, __version__, native
+from .core.profile import decimate, synthesize
+from .core.simulate import line_list
+from .models import get_model
+
+WAYS = ("numpy", "native, 1 thread", "native, P-cores")
+
+
+# ---- the machine ------------------------------------------------------------------------------
+
+def machine() -> dict:
+    """What the results depend on. No user or computer names."""
+    out = {"cpu": platform.processor(), "cores": os.cpu_count(), "memory": None, "gpu": None,
+           "os": f"{platform.system()} {platform.release()}", "power": None,
+           "specnu": __version__, "python": platform.python_version(), "numpy": np.__version__}
+    if sys.platform == "win32":
+        script = (
+            "$c = Get-CimInstance Win32_Processor | Select-Object -First 1;"
+            "$m = @(Get-CimInstance Win32_PhysicalMemory);"
+            "@{cpu = $c.Name; cores = \"$($c.NumberOfCores) cores, "
+            "$($c.NumberOfLogicalProcessors) threads\";"
+            "gb = ($m | Measure-Object Capacity -Sum).Sum / 1GB; sticks = $m.Count;"
+            "speed = $m[0].ConfiguredClockSpeed; type = $m[0].SMBIOSMemoryType;"
+            "os = (Get-CimInstance Win32_OperatingSystem).Caption;"
+            "power = ((powercfg /getactivescheme) -replace '^.*\\((.*)\\).*$', '$1');"
+            "gpu = @(Get-CimInstance Win32_VideoController | ForEach-Object Name)"
+            "} | ConvertTo-Json")
+        try:
+            r = json.loads(subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                capture_output=True, text=True, timeout=60, check=True).stdout)
+            kind = {24: "DDR3 ", 26: "DDR4 ", 34: "DDR5 "}.get(r["type"], "")
+            out.update(cpu=r["cpu"].strip(), cores=r["cores"], os=r["os"], power=r["power"],
+                       gpu=", ".join(r["gpu"]) or None,
+                       memory=f"{r['gb']:.0f} GB {kind}{r['speed']} MT/s, {r['sticks']} modules")
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as e:
+            out["problem"] = f"Some details could not be read: {type(e).__name__}"
+    info = native.info()
+    out["native"] = (f"{info['compiler']}, {info['threads']} threads" if info["available"]
+                     else f"not available: {info['reason']}")
+    return out
+
+
+# ---- the cases --------------------------------------------------------------------------------
+
+@contextmanager
+def _way(name):
+    """Make the package use numpy, or the native code with a given number of threads."""
+    fns = ("voigt_sum", "minmax", "line_list", "eigh_blocks")
+    old = {k: getattr(native, k) for k in (*fns, "available")}
+    try:
+        if name == WAYS[0]:
+            native.available = lambda: False
+        elif name == WAYS[1]:
+            for k in fns:
+                setattr(native, k, functools.partial(old[k], _threads=1))
+        yield
+    finally:
+        for k, f in old.items():
+            setattr(native, k, f)
+
+
+# Invented molecules: a light frame with typical distortion and spin-rotation constants (cm^-1).
+_ROTOR = {"A": 1.9, "B": .34, "C": .3, "DJ": 1e-7, "DJK": 1e-6, "DK": 1e-5}
+_SPIN = {"eaa": -.06, "ebb": -.008, "ecc": .001}
+MOLECULES = {
+    "asymmetric-top": ({}, {}),
+    "spin-rotation": (_SPIN | {"eab": .004}, {"eaa": .02, "eab": 0.0}),
+    "spin-rotation-c1": (_SPIN | {"eab": .004, "ebc": .001, "eac": .002}, {"eaa": .02}),
+    "coupled-states": (_SPIN, {"states": 2, "dE": 5.0, "aa": -40.0, "Ga": .5}),
+    "linear-doublet": ({"B": .4, "D": 1e-7, "gamma": .01}, {"Lambda": 1, "B": .38, "Aso": 60.0}),
+}
+
+
+def _constants(name):
+    m = get_model(name)
+    out = []
+    for excited, special in zip((False, True), MOLECULES[name]):
+        values = dict(_ROTOR) if name != "linear-doublet" else {}
+        if excited and values:
+            values["A"] *= 1.02
+        values.update(special)
+        c = [k.excited if excited and k.excited is not None else k.default for k in m.constants]
+        for i, k in enumerate(m.constants):
+            c[i] = values.get(k.name, c[i] if k.kind != "energy" else 0.0)
+        out.append(np.array(c, float))
+    return m, *out
+
+
+def _levels_case(name, jmax):
+    m, g, _ = _constants(name)
+    size = len(m.levels(g, jmax))
+    return f"Levels: {m.title}, J max {jmax}", f"{size:,} levels", lambda: m.levels(g, jmax)
+
+
+def _lines_case(name, jmax, temperature, cutoff=1e-4):
+    m, g, x = _constants(name)
+    lower, upper = m.levels(g, jmax), m.levels(x, jmax)
+    mu = (1.0, .7, .4)
+    if hasattr(m, "dipole"):
+        mu = m.dipole(mu, g, x)
+
+    def run():
+        return line_list(m, lower, upper, origin=15000.0, temperature=temperature,
+                         units="cm-1", dipole=mu, cutoff=cutoff)
+    return (f"Line list: {m.title}, J max {jmax}",
+            f"{len(run().freq):,} lines at {temperature} K", run)
+
+
+def _profile_case(points, lines):
+    rng = np.random.default_rng(0)
+    f, s = np.sort(rng.uniform(0, 100, lines)), rng.exponential(size=lines)
+    return ("Voigt profile", f"{points:,} points, {lines:,} lines",
+            lambda: synthesize(0.0, 100 / points, points, f, s, .005, .005))
+
+
+def _decimate_case(points):
+    y = np.random.default_rng(0).normal(size=points)
+    return "Minimum and maximum for the plot", f"{points:,} points to 1,500", lambda: decimate(y, 1500)
+
+
+def _step_case(name, jmax, temperature):
+    """What happens when a constant is changed on the page: levels of one state, lines, plot."""
+    m, g, x = _constants(name)
+    s = Session(name)
+    s.update({"units": "cm-1", "te": 15000.0,
+              "params": {"jmax": jmax, "temperature": temperature, "mu_a": 1.0, "mu_b": .7,
+                         "mu_c": .4, "doppler": .005, "lorentz": .005},
+              "constants": {state: {k.name: float(v) for k, v in zip(m.constants, c)}
+                            for state, c in (("ground", g), ("excited", x))}})
+    s.simulate()
+    start, n = float(x[[c.name for c in m.constants].index("A")]), [0]
+
+    def run():
+        n[0] += 1
+        s.update({"constants": {"excited": {"A": start * (1 + 1e-7 * n[0])}}})
+        s.simulate()
+        return s.trace(14990.0, 15010.0, 1500)
+    return f"Whole step: {m.title}, J max {jmax}", "change A, simulate, plot", run
+
+
+def _sparse_case(n, storage):
+    """Lowest 10 of a random sparse symmetric matrix, with the matrix kept in different places."""
+    import scipy.sparse as sp
+
+    from .sparse import DiskCSR, PackedCSR, eigsh_jd, save_csr
+    from .sparse.storage import MemCSR
+    rng = np.random.default_rng(0)
+    a = sp.random(n, n, 5 / n, "csr", random_state=rng, data_rvs=rng.standard_normal) * .3
+    a = (a + a.T + sp.diags(np.sort(rng.uniform(0, 1000, n)))).tocsr()
+    size = f"{n:,} rows, {a.nnz:,} elements"
+    if storage == "memory":
+        A = a
+    elif storage == "compressed memory":
+        A = PackedCSR(MemCSR(a))
+    else:
+        folder = tempfile.TemporaryDirectory(prefix="specnu-bench-")
+        path = Path(folder.name, "h.csr")
+        save_csr(path, a)
+        A = DiskCSR(path, memory_budget=max(a.data.nbytes // 4, 8 << 20))
+
+    def run():
+        return eigsh_jd(A, 10)
+
+    def close():
+        if storage == "disk":
+            A.close()
+            folder.cleanup()
+    run.close = close
+    return f"Jacobi-Davidson, matrix {'on' if storage == 'disk' else 'in'} {storage}", size, run
+
+
+def cases(quick=False):
+    """(function, arguments, ways) of each benchmark."""
+    big = not quick
+    both = [("spin-rotation", 75 if big else 20, 100), ("spin-rotation-c1", 75 if big else 20, 100),
+            ("coupled-states", 60 if big else 15, 60)]
+    out = [(_profile_case, (200_000, 2000) if big else (20_000, 200), WAYS),
+           (_decimate_case, (20_000_000,) if big else (1_000_000,), WAYS)]
+    top = ("asymmetric-top", 100 if big else 20, 300)
+    out += [(_levels_case, a[:2], WAYS) for a in (top, *both)]
+    out += [(_lines_case, a, WAYS) for a in (top, *both)]
+    if big:
+        out.append((_lines_case, ("spin-rotation", 150, 300), WAYS))
+    out += [(_step_case, (n, j if quick else 30, t), WAYS)
+            for n, j, t in [("asymmetric-top", 20, 60), *both]]
+    out += [(_sparse_case, (300_000 if big else 3000, s), ("",))
+            for s in ("memory", "compressed memory", "disk")]
+    return out
+
+
+# ---- running them -----------------------------------------------------------------------------
+
+def measure(fn, seconds=1.0, least=3) -> tuple[float, float, int]:
+    """(fastest, median, number) of repeated runs in seconds, after one run to warm up."""
+    start = time.perf_counter()
+    fn()
+    first = time.perf_counter() - start
+    times = [first] if first > 5 * seconds else []
+    until = time.perf_counter() + seconds
+    while not times or (first <= 5 * seconds
+                        and (len(times) < least or time.perf_counter() < until)):
+        start = time.perf_counter()
+        fn()
+        times.append(time.perf_counter() - start)
+    return min(times), float(np.median(times)), len(times)
+
+
+def run(quick=False, only="", report=lambda row: None) -> dict:
+    old = os.environ.get("SPECNU_CACHE")
+    os.environ["SPECNU_CACHE"] = "0"
+    rows = []
+    try:
+        for make, args, ways in cases(quick):
+            name, size, fn = make(*args)
+            try:
+                if only.lower() not in name.lower():
+                    continue
+                row = {"name": name, "size": size, "seconds": {}, "median": {}, "runs": {}}
+                for way in ways:
+                    if way.startswith("native") and not native.available():
+                        continue
+                    with _way(way):
+                        best = measure(fn, .02 if quick else 1.0)
+                    key = way or "numpy"
+                    row["seconds"][key], row["median"][key], row["runs"][key] = best
+                rows.append(row)
+                report(row)
+            finally:
+                getattr(fn, "close", lambda: None)()
+    finally:
+        if old is None:
+            del os.environ["SPECNU_CACHE"]
+        else:
+            os.environ["SPECNU_CACHE"] = old
+    return {"machine": machine(), "quick": quick, "results": rows}
+
+
+def _time(s):
+    if s is None:
+        return "-"
+    return f"{s * 1e3:.3g} ms" if s < .9995 else f"{s:.3g} s"
+
+
+def _cells(row):
+    t = [row["seconds"].get(w) for w in WAYS]
+    gain = "-"
+    if t[0] and t[2]:
+        gain = f"{t[0] / t[2]:,.{0 if t[0] > 10 * t[2] else 1}f}x"
+    return [row["name"], row["size"], *map(_time, t), gain]
+
+
+_HEAD = ["Case", "Size", "numpy", "native, 1 thread", "native, P-cores", "Gain"]
+_WIDTH = [58, 34, 10, 17, 16, 8]
+
+
+def _line(cells):
+    return "".join(c.ljust(w) if i < 2 else c.rjust(w)
+                   for i, (c, w) in enumerate(zip(cells, _WIDTH))).rstrip()
+
+
+def markdown(result) -> str:
+    lines = [f"- {k}: {v}" for k, v in result["machine"].items() if v] + [""]
+    lines += ["| " + " | ".join(_HEAD) + " |", "|---|---|--:|--:|--:|--:|"]
+    lines += ["| " + " | ".join(_cells(r)) + " |" for r in result["results"]]
+    return "\n".join(lines)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="python -m specnu.bench", description="Measure how fast "
+                                 "specnu is on this computer. Takes about four minutes.")
+    ap.add_argument("--quick", action="store_true", help="small cases only, to see that all works")
+    ap.add_argument("--only", default="", metavar="TEXT", help="only cases with TEXT in the name")
+    ap.add_argument("--markdown", action="store_true", help="print a Markdown table at the end")
+    ap.add_argument("--json", type=Path, metavar="FILE", help="save all numbers in FILE")
+    args = ap.parse_args(argv)
+
+    print(_line(_HEAD))
+    result = run(args.quick, args.only, lambda r: print(_line(_cells(r)), flush=True))
+    print()
+    print(markdown(result) if args.markdown else
+          "\n".join(f"{k:8} {v}" for k, v in result["machine"].items() if v))
+    if args.json:
+        try:
+            args.json.write_text(json.dumps(result, indent=1), encoding="utf-8")
+        except OSError as e:
+            print(f"The results were not saved: {e.strerror}", file=sys.stderr)
+            return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

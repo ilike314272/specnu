@@ -24,7 +24,7 @@ def _fail(message) -> int:
 
 
 def _open(path: Path) -> Session:
-    if path.suffix.lower() == ".json":
+    if path.suffix.lower() in (".json", ".svw", ".asn"):
         return Session.load(path)
     session = Session()
     session.load_data(path)
@@ -51,7 +51,8 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="specnu", description="Simulate, assign and fit "
                                  "rotationally resolved spectra in your browser.")
     ap.add_argument("file", nargs="?", type=Path,
-                    help="a .json project to open, or a data file to load")
+                    help="a .json project or an old SpecView .svw file to open, or a data "
+                    "file to load")
     ap.add_argument("--port", type=_port, default=0, metavar="N",
                     help="port to use (default: a free one)")
     ap.add_argument("--host", default="127.0.0.1", metavar="H",
@@ -74,6 +75,8 @@ def main(argv=None) -> int:
     if args.file is not None:
         try:
             session = _open(args.file)
+            for note in session.notes:
+                print(f"Note: {note}".encode("ascii", "backslashreplace").decode())
         except OSError as e:
             return _fail(f"cannot open {args.file}: {e.strerror or e}")
         except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):

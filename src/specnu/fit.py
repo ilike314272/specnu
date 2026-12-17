@@ -148,6 +148,8 @@ class _Problem:
         for state, name in self.vary:
             if (state, name) != ("te", "te") and (state not in STATES or name not in names):
                 raise InputError(f"Unknown constant {state} {name}.", "fit")
+            if any(c.name == name and c.kind != "energy" for c in model.constants):
+                raise InputError(f"{name} cannot be fitted.", "fit")
             if rot and state != "ground":
                 raise InputError(f"{_label(state, name)} does not affect a rotational spectrum, "
                                  "so it cannot be fitted.", "fit")
@@ -182,6 +184,8 @@ class _Problem:
             lambda q: int(q[:, model.qn_names.index("J")].max()))
         for (state, _), qn in zip(self.sides, qns):
             self.jmax[state] = max(self.jmax.get(state, 0), needed(qn))
+            if not 0 <= self.jmax[state] <= MAX_JMAX:
+                raise InputError(f"A level is beyond J max, which is at most {MAX_JMAX}.", "fit")
         self._cache = {}
         try:
             levels = {s: self._levels(s, self.constants[s]) for s in self.constants}
@@ -216,7 +220,7 @@ class _Problem:
         for q in qns:
             if len(q) != k or any(int(v) != v for v in q):
                 raise InputError(f"A level needs {k} whole quantum numbers.", "fit")
-            if not all(0 <= v <= MAX_JMAX for v in q):
+            if not all(abs(v) <= 2 * MAX_JMAX + 1 for v in q):     # 2J may be one of them
                 raise InputError(f"There is no level {self.model.format_qn(q)} "
                                  f"(J max is at most {MAX_JMAX}).", "fit")
         return np.array(qns, int)
