@@ -20,14 +20,15 @@ class SimulationError(ValueError):
 
 @one_thread()
 def line_list(model, lower: Levels, upper: Levels, *, origin: float, temperature: float,
-              dipole, units: str, cutoff: float = 1e-4) -> LineList:
+              dipole, units: str, cutoff: float = 1e-4, spin=None) -> LineList:
     """Absorption lines from `lower` to `upper`, in cm/molecule.
 
     S = 8 pi^3/(3hc) * nu * strength * [exp(-E'/kT) - exp(-E''/kT)] / Q
 
     `origin` is added to upper-state energies. When both states are the same object and the
     origin is 0 this gives the pure rotational spectrum. Lines weaker than `cutoff` times
-    the strongest are dropped. No nuclear-spin weights are applied.
+    the strongest are dropped. `spin` gives the nuclear-spin weight g of every lower level; the
+    intensity is multiplied by it, and Q sums g (2J + 1) exp(-E/kT).
     """
     if not temperature > 0:
         raise SimulationError("Temperature must be greater than 0 K.")
@@ -36,7 +37,11 @@ def line_list(model, lower: Levels, upper: Levels, *, origin: float, temperature
     kt = U.kt(temperature, units)
     e0 = lower.energy.min()
     boltz = np.exp(-(lower.energy - e0) / kt)
+    if spin is not None:
+        boltz = boltz * spin
     Q = float(((2 * lower.J + 1) * boltz).sum())
+    if not Q > 0:
+        raise SimulationError("The nuclear-spin weights leave no populated level.")
     scale = U.LINE_STRENGTH / (U.PER_WAVENUMBER[units] * Q)
 
     if native.available() and hasattr(model, "operators"):
@@ -96,7 +101,7 @@ def _numpy_lines(model, lower, upper, dipole, weight, origin, kt, cutoff):
     return *(np.concatenate(c) for c in zip(*parts)), best
 
 
-def truncation(lower: Levels, temperature: float, units: str) -> float:
+def truncation(lower: Levels, temperature: float, units: str, spin=1.0) -> float:
     """Fraction of the population in the highest J block: a check that J max is enough."""
-    w = (2 * lower.J + 1) * np.exp(-(lower.energy - lower.energy.min()) / U.kt(temperature, units))
+    w = spin * (2 * lower.J + 1) * np.exp(-(lower.energy - lower.energy.min()) / U.kt(temperature, units))
     return float(w[lower.J == lower.J.max()].sum() / w.sum())

@@ -127,6 +127,27 @@ class SyntheticSvw(unittest.TestCase):
         self.assertEqual(s.state["te"], 20000 - 10)
         self.assertTrue(len(s.simulate().lines))
 
+    def test_methoxy_and_triplet(self):
+        e = [5.2, .9, 0, 0, 0, 1.7, 0, 0, -60] + [0] * 19
+        a = [5, .8] + [0] * 22
+        s, _ = legacy.open_legacy(svw("Methoxy_Liu", a, e, (1, 0), n_par=51))
+        st = s.state["constants"]
+        self.assertEqual(s.model.name, "symmetric-top-e")
+        self.assertEqual([st["excited"][k] for k in ("E", "A", "B", "Azt", "Aso")], [1, 5.2, .9, 1.7, -60])
+        self.assertEqual(st["ground"]["E"], 0)
+        e[22], e[23], e[13] = .05, 40, .01              # an isotopologue without the threefold axis
+        s, _ = legacy.open_legacy(svw("Methoxy_Liu", a, e, (1, 0), n_par=51))
+        st = s.state["constants"]["excited"]
+        self.assertEqual([round(st[k], 9) for k in ("states", "B", "C", "dE", "e2a")],
+                         [2, .95, .85, -40, .02])
+        self.assertAlmostEqual(s.state["te"], 20020)
+        s, _ = legacy.open_legacy(svw("Diatomic Triplet Sigma (heteronuclear)",
+                                      [.7, 1e-6, 5.3, 2e-5, -.006], [.69, 0, 5.4, 0, 0], n_par=8))
+        st = s.state["constants"]["ground"]
+        self.assertEqual([st[k] for k in ("mult", "minus", "lambda", "lambdaD", "gamma")],
+                         [3, 1, 5.3, -2e-5, -.006])
+        self.assertTrue(len(s.simulate().lines))
+
     def test_bad_files(self):
         good = svw(lines=made_up_lines())
         for data in (b"", b"\x05abc", good[:-1], good + b"\0", good[:300], svw("SOCJT"),
@@ -204,7 +225,7 @@ class RealFiles(unittest.TestCase):
                     doc = legacy.read(data)
                     s, _ = legacy.convert(doc)
                 except InputError as e:
-                    self.assertRegex(str(e), "does not have|no model")
+                    self.assertRegex(str(e), "does not have|no model|Only the .svw")
                     continue
                 if not (doc.model.endswith("sym") or doc.model in ("Asym.Rotor(&spin-rot.)",
                                                                    "Sandhya Watson")):

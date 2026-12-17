@@ -49,4 +49,9 @@ class Model(Protocol):
     # Optional: jmax_for(qn) -> int, the smallest jmax containing these levels. Needed only
     # if the model has no quantum number called "J" that jmax limits directly.
 
+    # Optional: spin_classes, up to 4 names, and spin_class(levels) -> index into them per level:
+    # the symmetry classes that may have different nuclear-spin weights.
+    # Optional: exact_labels = True if the quantum numbers never change hands between levels that
+    # avoid each other. Otherwise a fit follows the levels by their eigenvectors.
+
     def format_qn(self, qn: np.ndarray) -> str: ...

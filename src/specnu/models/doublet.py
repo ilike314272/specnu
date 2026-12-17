@@ -48,30 +48,41 @@ def _spin_rotation_constants():
 
 
 @lru_cache(512)
-def _angular(J2):
-    """Sparse N_g and S_g (g = a, b, c) for J = J2/2 in the basis Sigma = 1/2, -1/2; P = -J..J."""
-    J, n = J2 / 2, J2 + 1
-    P = np.arange(n) - J
-    up = np.sqrt((J - P[:-1]) * (J + P[:-1] + 1))           # <P+1|J|P>
-    ladder = sp.diags([up], [-1], (n, n))
-    one, two = sp.identity(n), sp.identity(2)
-    Jg = (sp.diags([P], [0]), (ladder + ladder.T) / 2, (ladder - ladder.T) * 0.5j)
-    s = (np.diag([0.5, -0.5]), np.array([[0, 0.5], [0.5, 0]]), np.array([[0, -0.5j], [0.5j, 0]]))
-    S = [sp.csr_matrix(sp.kron(m, one), dtype=complex) for m in s]
-    return [sp.csr_matrix(sp.kron(two, j)) - k for j, k in zip(Jg, S)], S
+def _angular(J2, S2=1):
+    """Sparse N_g and S_g (g = a, b, c) for J = J2/2 and S = S2/2. Basis: Sigma = S..-S (slow),
+    P = -J..J (fast)."""
+    def axes(j2, descending):
+        j = j2 / 2
+        m = np.arange(j2 + 1) - j
+        up = np.sqrt((j - m[:-1]) * (j + m[:-1] + 1))       # <m+1|J|m>
+        ladder = sp.diags([up], [-1], (j2 + 1, j2 + 1)) if j2 else sp.csr_matrix((1, 1))
+        out = sp.diags([m], [0]), (ladder + ladder.T) / 2, (ladder - ladder.T) * 0.5j
+        return [sp.csr_matrix(x)[::-1, ::-1] for x in out] if descending else out
+    Jg, s = axes(J2, False), axes(S2, True)
+    # J obeys the anomalous commutators, S the normal ones
+    S = [sp.csr_matrix(sp.kron(m, sp.identity(J2 + 1)), dtype=complex) for m in (s[0], s[1], -s[2])]
+    return [sp.csr_matrix(sp.kron(sp.identity(S2 + 1), j)) - k for j, k in zip(Jg, S)], S
 
 
 @lru_cache(512)
-def _real_basis(J2):
-    """Columns (|x> + T|x>)/sqrt 2 and i(|x> - T|x>)/sqrt 2, with T |P Sigma> = +-|-P -Sigma>."""
+def _real_basis(J2, S2=1):
+    """Columns (|x> + T|x>)/sqrt 2 and i(|x> - T|x>)/sqrt 2, with time reversal
+    T|P Sigma> = (-1)^(J - P + S - Sigma)|-P -Sigma>. T^2 = 1, because 2J + 2S is even."""
     n = J2 + 1
-    x = np.arange(n)                                        # Sigma = 1/2; partners Sigma = -1/2
-    partner = 2 * n - 1 - x
-    sign = np.where((n - 1 - x) % 2, -1.0, 1.0)
-    rows = np.concatenate([x, partner, x, partner])
-    cols = np.concatenate([x, x, x + n, x + n])
-    vals = np.concatenate([np.ones(n), sign, np.full(n, 1j), -1j * sign]) * _SQ2
-    return sp.csr_matrix((vals, (rows, cols)), (2 * n, 2 * n))
+    size = (S2 + 1) * n
+    x = np.arange(size)
+    partner = size - 1 - x
+    sign = np.where((n - 1 - x % n + x // n) % 2, -1.0, 1.0)
+    x = x[x < partner]
+    k = np.arange(len(x))
+    rows = np.concatenate([x, partner[x], x, partner[x]])
+    cols = np.concatenate([k, k, k + len(x), k + len(x)])
+    vals = np.concatenate([np.ones(len(x)), sign[x], np.full(len(x), 1j), -1j * sign[x]]) * _SQ2
+    if size % 2:                        # |0 0> is its own partner
+        m = size // 2
+        rows, cols = np.append(rows, m), np.append(cols, size - 1)
+        vals = np.append(vals, 1.0 if sign[m] > 0 else 1j)
+    return sp.csr_matrix((vals, (rows, cols)), (size, size))
 
 
 def _clean(M, tol):
@@ -82,10 +93,15 @@ def _clean(M, tol):
     return M
 
 
+def _in_real_basis(m, J2, S2=1):
+    U = _real_basis(J2, S2)
+    return _clean(U.conj().T @ m @ U, 1e-11 * max(1.0, abs(m).max()))
+
+
 @lru_cache(512)
-def _terms(J2):
+def _terms(J2, S2=1):
     """Operators of one electronic state by constant name, plus N2 = N^2."""
-    N, S = _angular(J2)
+    N, S = _angular(J2, S2)
     A2, B2, C2 = (n @ n for n in N)
     N2 = A2 + B2 + C2
     d = B2 - C2
@@ -96,14 +112,13 @@ def _terms(J2):
         m = 0.5 * (N[i] @ S[j] + S[j] @ N[i])
         out["e" + p] = m if i == j else m + 0.5 * (N[j] @ S[i] + S[i] @ N[j])
     out |= {"Dz": N[0], "Dx": N[1], "D3": N[0] @ A2, "N2": N2}
-    U = _real_basis(J2)
-    return {k: _clean(U.conj().T @ m @ U, 1e-11 * max(1.0, abs(m).max())) for k, m in out.items()}
+    return {k: _in_real_basis(m, J2, S2) for k, m in out.items()}
 
 
 class _Pattern:
     """All operators of one J on their common sparsity pattern: H.flat[at] = (values @ c)."""
 
-    def __init__(self, ops):
+    def __init__(self, ops, extra=1):
         self.size = n = ops[0].shape[0]
         coo = [sp.coo_matrix(m) for m in ops]
         flat = [m.row.astype(np.int64) * n + m.col for m in coo]
@@ -117,7 +132,9 @@ class _Pattern:
         self.re.eliminate_zeros(), self.im.eliminate_zeros()
         self.im_terms = np.unique(self.im.indices)
         self.row, self.col = self.at // n, self.at % n
-        self.n2 = self.re[:, [len(ops) - 1]].toarray().T       # N^2 is the last one
+        #: the last operators, whose constants are 0, for expectation values; N^2 is one of them
+        self.extra = self.re[:, len(ops) - extra:].toarray().T
+        self.n2 = self.extra[:1]
 
     def values(self, c):
         """The elements H.flat[self.at]."""
@@ -136,7 +153,7 @@ class _Pattern:
 
 
 @lru_cache(4096)
-def _dipole(J2, K2):
+def _dipole(J2, K2, S2=1):
     """<J|D_g|J'> for the dipole along g = a, b, c, spin untouched, in the real basis.
 
     Scaled so that a squared element is a line strength summed over M. All three get the same
@@ -152,7 +169,7 @@ def _dipole(J2, K2):
                                  (J2 + 1, K2 + 1))
     # mu_(+-1) = -+(mu_b +- i mu_c)/sqrt 2
     g = (parts[0], (parts[-1] - parts[1]) * _SQ2, (parts[-1] + parts[1]) * _SQ2 * 1j)
-    L, R, two = _real_basis(J2).conj().T, _real_basis(K2), sp.identity(2)
+    L, R, two = _real_basis(J2, S2).conj().T, _real_basis(K2, S2), sp.identity(S2 + 1)
     g = [L @ sp.kron(two, m) @ R for m in g]
     big = [max((abs(p).max() if p.nnz else 0.0) for p in (m.real, m.imag)) for m in g]
     phase = 1.0
@@ -164,13 +181,14 @@ def _dipole(J2, K2):
     return tuple(real_csr(m.real) for m in g)
 
 
-def _ranks(energy, n2, J2):
-    """(N, Ka, Kc) for the levels of one J and one electronic state: the half with the larger
-    <N^2> has N = J + 1/2, and within one N the energy order gives Ka and Kc."""
-    N = (J2 + 1) // 2
-    by_n = np.argsort(-n2, kind="stable")
+def _ranks(energy, n2, J2, S2=1):
+    """(N, Ka, Kc) for the levels of one J and one electronic state: those with the largest
+    <N^2> have N = J + S and so on, and within one N the energy order gives Ka and Kc."""
+    by_n, start = np.argsort(-n2, kind="stable"), 0
     out = np.empty((len(energy), 3), int)
-    for n, rows in ((N, by_n[:2 * N + 1]), (N - 1, by_n[2 * N + 1:])):
+    for n in range((J2 + S2) // 2, abs(J2 - S2) // 2 - 1, -1):
+        rows = by_n[start:start + 2 * n + 1]
+        start += 2 * n + 1
         rows = rows[np.argsort(energy[rows], kind="stable")]
         rank = np.arange(len(rows))
         ka = (rank + 1) // 2
@@ -178,11 +196,52 @@ def _ranks(energy, n2, J2):
     return out
 
 
+ELECTRONIC = (
+    Constant("eta", 0.0, "Coriolis coupling along a, change with N"),
+    Constant("etaK", 0.0, "Coriolis coupling along a, change with K"),
+    Constant("aD", 0.0, "Spin-orbit coupling along a, change with K"),
+    Constant("h1", 0.0, "Jahn-Teller term, N_b^2 - N_c^2"),
+    Constant("h2", 0.0, "Jahn-Teller term, N_a N_b + N_b N_a"),
+    Constant("e1", 0.0, "Spin-rotation between the components, N_b S_b - N_c S_c"),
+    Constant("e2a", 0.0, "Spin-rotation between the components, N_a S_b"),
+    Constant("e2b", 0.0, "Spin-rotation between the components, N_b S_a"),
+)
+
+
+@lru_cache(512)
+def _electronic(J2):
+    """The operators of ELECTRONIC for two electronic functions |x>, |y> that point along b and c,
+    in the real basis. See :mod:`multiplet`."""
+    N, S = _angular(J2)
+    L, Z, X = np.array([[0, -1j], [1j, 0]]), np.diag([1.0, -1.0]), np.array([[0, 1.0], [1, 0]])
+    a2 = N[0] @ N[0]
+
+    def both(p, q):
+        return 0.5 * (p @ q + q @ p)
+
+    def pair(x, y):
+        return sp.kron(Z, x) + sp.kron(X, y)
+    ops = {"eta": sp.kron(L, N[0] @ sum(n @ n for n in N)), "etaK": sp.kron(L, N[0] @ a2),
+           "aD": sp.kron(L, both(a2, S[0])),
+           "h1": pair(N[1] @ N[1] - N[2] @ N[2], 2 * both(N[1], N[2])),
+           "h2": 2 * pair(both(N[0], N[1]), -both(N[0], N[2])),
+           "e1": pair(both(N[1], S[1]) - both(N[2], S[2]), both(N[1], S[2]) + both(N[2], S[1])),
+           "e2a": pair(both(N[0], S[1]), -both(N[0], S[2])),
+           "e2b": pair(both(N[1], S[0]), -both(N[2], S[0]))}
+    U = sp.kron(np.eye(2), _real_basis(J2))
+    return {k: _clean(U.conj().T @ m @ U, 1e-11 * max(1.0, abs(m).max())) for k, m in ops.items()}
+
+
 class _OperatorModel:
-    """Shared parts: one entry of Levels.vectors per J, J = 1/2, 3/2, ..."""
+    """Shared parts: one entry of Levels.vectors per J, ascending. The
+    last quantum number is 2J."""
 
     def jmax_for(self, qn):
-        return int((np.asarray(qn)[:, -1].max() - 1) // 2)
+        return int(np.asarray(qn)[:, -1].max() // 2)
+
+    def _first(self, c):
+        """2J of the first block."""
+        return 1
 
     def block_pairs(self, lower, upper):
         n = len(upper.vectors)
@@ -192,7 +251,7 @@ class _OperatorModel:
     @one_thread()
     def levels(self, constants, jmax):
         c = np.asarray(constants, float)
-        J2s = range(1, 2 * int(jmax) + 2, 2)
+        J2s = range(self._first(c), 2 * int(jmax) + 2, 2)
         solved = solve_blocks([self._job(J2, c) for J2 in J2s])
         parts = [self._label(J2, *r) for J2, r in zip(J2s, solved)]
         qn = np.concatenate([p[0] for p in parts]).astype(np.int32)
@@ -213,7 +272,7 @@ class _OperatorModel:
         for b in np.unique(block):
             at = np.flatnonzero(block == b)
             v = levels.vectors[b][:, index[at] - levels.offset[b]]
-            out[at] = self._slopes(2 * int(b) + 1, v)
+            out[at] = self._slopes(int(levels.qn[levels.offset[b], -1]), v)
         return out
 
 
@@ -274,7 +333,7 @@ class CoupledStates(_OperatorModel):
         Constant("m2a", 0.0, "Dipole from state 2, a component, in debye", kind="number"),
         Constant("m2b", 0.0, "Dipole from state 2, b component, in debye", kind="number"),
         Constant("m2c", 0.0, "Dipole from state 2, c component, in debye", kind="number"),
-    )
+    ) + ELECTRONIC
     _names = [c.name for c in constants]
 
     @staticmethod
@@ -297,6 +356,8 @@ class CoupledStates(_OperatorModel):
                 ops.append(sp.kron(second, sp.identity(U.shape[0])))
             elif n.split("2-")[0] in t:
                 ops.append(sp.kron(second, t[n.split("2-")[0]]))
+            elif n in _electronic(J2):
+                ops.append(_electronic(J2)[n])
             elif n[0] == "G" or n in ("aa", "ab", "ac"):
                 g = _AXES.index(n[1])
                 m = -2 * N[g] if n[0] == "G" else S[g]

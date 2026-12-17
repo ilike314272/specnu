@@ -30,7 +30,11 @@ PARAMETERS = {
     "temperature": (10.0, 1e-3, 1e5), "jmax": (15, 0, MAX_JMAX),
     "doppler": (0.01, 0.0, 1e12), "lorentz": (0.005, 0.0, 1e12), "cutoff": (1e-4, 0.0, 0.999),
     "mu_a": (0.0, -100.0, 100.0), "mu_b": (1.0, -100.0, 100.0), "mu_c": (0.0, -100.0, 100.0),
+    # nuclear-spin weights of the model's `spin_classes`
+    "spin_1": (1.0, 0.0, 1e6), "spin_2": (1.0, 0.0, 1e6), "spin_3": (1.0, 0.0, 1e6),
+    "spin_4": (1.0, 0.0, 1e6),
 }
+SPIN = ("spin_1", "spin_2", "spin_3", "spin_4")
 _WIDTHS = ("doppler", "lorentz")
 STATES = ("ground", "excited")
 
@@ -61,6 +65,13 @@ def _number(value, field, lo=-1e30, hi=1e30):
     if not lo <= value <= hi:
         raise InputError(f"Enter a value between {lo:g} and {hi:g}.", field)
     return value
+
+
+def spin_weights(model, params):
+    """Weight of each nuclear-spin class, or None if all levels count alike."""
+    n = len(getattr(model, "spin_classes", ()))
+    w = np.array([params[k] for k in SPIN[:n]], float)
+    return None if not n or (w == 1).all() else w
 
 
 @dataclass(frozen=True)
@@ -200,6 +211,10 @@ class Session:
                             raise InputError("Unknown parameter.", f"params.{k}")
                         v = _number(v, f"params.{k}", *PARAMETERS[k][1:])
                         new["params"][k] = int(round(v)) if k == "jmax" else v
+                    if not any(new["params"][k] for k in SPIN):
+                        raise InputError("At least one nuclear-spin weight must be greater than 0.",
+                                         next((f"params.{k}" for k in SPIN if k in value),
+                                              "params.spin_1"))
                     if not new["params"]["doppler"] + new["params"]["lorentz"] > 1e-15:
                         raise InputError("At least one line width must be greater than 0.",
                                          next((f"params.{k}" for k in _WIDTHS if k in value),
@@ -242,7 +257,11 @@ class Session:
                                        if k in fresh["constants"][st]}
             fresh["vary"][st] = [k for k in old["vary"][st] if k in fresh["constants"][st]]
         fresh["vary"]["te"] = old["vary"]["te"]
-        return fresh | {k: copy.deepcopy(old[k]) for k in ("title", "mode", "te", "params")}
+        fresh |= {k: copy.deepcopy(old[k]) for k in ("title", "mode", "te", "params")}
+        classes = [getattr(get_model(s["model"]), "spin_classes", ()) for s in (old, fresh)]
+        if classes[0] != classes[1]:        # the weights mean something else now
+            fresh["params"] |= dict.fromkeys(SPIN, 1.0)
+        return fresh
 
     @staticmethod
     def _convert(s, units):
@@ -292,14 +311,16 @@ class Session:
             dipole = p["mu_a"], p["mu_b"], p["mu_c"]
             if hasattr(m, "dipole"):
                 dipole = m.dipole(dipole, ground, ground if rot else excited)
+            weights = spin_weights(m, p)
 
             def compute():
                 lower = self._solve("ground", m, ground, jmax)
                 upper = lower if rot else self._solve("excited", m, excited, jmax)
+                spin = None if weights is None else weights[m.spin_class(lower)]
                 lines = line_list(m, lower, upper, origin=origin, temperature=p["temperature"],
-                                  units=units, dipole=dipole, cutoff=p["cutoff"])
+                                  units=units, dipole=dipole, cutoff=p["cutoff"], spin=spin)
                 warn = []
-                t = truncation(lower, p["temperature"], units)
+                t = truncation(lower, p["temperature"], units, 1.0 if spin is None else spin)
                 if t > 1e-3:
                     warn.append(f"J max is too low: {t:.1%} of the population is in the highest "
                                 "J. Lines are missing and intensities are too high.")
@@ -310,7 +331,7 @@ class Session:
             # Every input of compute() must be in this list.
             res = cache.default().call(
                 "simulate", [units, rot, origin, ground, excited, jmax, p["temperature"],
-                             dipole, p["cutoff"]],
+                             dipole, p["cutoff"], weights],
                 compute, cache.encode_simulation, cache.decode_simulation, code=[m],
                 group=id(self))
             self._cache = (key, res)
@@ -476,7 +497,7 @@ class Session:
                   else "")
         return {"n_active": n, "n_vary": p, "ready": not reason, "reason": reason}
 
-    def fit(self, *, progress=None, cancel=None):
+    def fit(self, *, tracking="auto", progress=None, cancel=None):
         """Least-squares fit to the active assignments. Returns a proposal; nothing changes
         until :meth:`accept`."""
         from .fit import fit_lines
@@ -489,29 +510,113 @@ class Session:
             model = self.model
         res = fit_lines(model, mode=s["mode"], te=s["te"], constants=c, vary=varied,
                         assignments=[a for a in s["assignments"] if a["active"]],
-                        progress=progress, cancel=cancel)
+                        tracking=tracking, progress=progress, cancel=cancel)
+        with self._lock:
+            self.last_fit = (res, self.revision, s)
+        return res
+
+    # ---- fits to the spectrum itself ---------------------------------------------------
+
+    def _measured(self, data, lo, hi):
+        """(x, y) of one data set, the first by default, between lo and hi."""
+        if not self.datasets:
+            raise InputError("Import a measured spectrum first.", "data")
+        d = next((d for d in self.datasets if data is None or d.id == data), None)
+        if d is None:
+            raise InputError("That data set is no longer loaded.", "data")
+        keep = slice(None if lo is None else int(np.searchsorted(d.x, lo)),
+                     None if hi is None else int(np.searchsorted(d.x, hi, "right")))
+        if len(d.x[keep]) < 20:
+            raise InputError("The chosen range has fewer than 20 measured points.", "range")
+        return d.x[keep], d.y[keep]
+
+    def profile_bounds(self, keys=None) -> dict:
+        """Reasonable bounds for a profile fit around the present values: {(state, name): (lo, hi)}.
+
+        `keys` defaults to the ticked constants and the origin."""
+        s = self.state
+        units = U.PER_WAVENUMBER[s["units"]]
+        out = {}
+        for state, name in keys or self.varied():
+            if state == "te":
+                v, half = s["te"], max(100 * (s["params"]["doppler"] + s["params"]["lorentz"]), 2 * units)
+            elif state == "params":
+                v = s["params"][name]
+                half = 0.5 * abs(v) if v else 1.0 if name.startswith("mu") else 0.01 * units
+            else:
+                v = s["constants"][state][name]
+                half = 0.05 * abs(v) if v else 1e-3 * abs(s["constants"][state].get("B", units))
+            step = 10.0 ** (math.floor(math.log10(half)) - 2)           # outwards to short numbers
+            lo = math.floor((v - half) / step + 1e-6) * step
+            hi = math.ceil((v + half) / step - 1e-6) * step
+            if state == "params":
+                lo, hi = max(lo, PARAMETERS[name][1]), min(hi, PARAMETERS[name][2])
+            out[state, name] = tidy(lo), tidy(hi)
+        return out
+
+    def fit_profile(self, bounds=None, *, seed=0, loss="sinkhorn", data=None, lo=None, hi=None,
+                    progress=None, cancel=None, **options):
+        """Fit parameters to the measured spectrum, without assignments. See
+        :func:`specnu.profilefit.fit_profile`. Returns a proposal for :meth:`accept`."""
+        from .profilefit import fit_profile
+        with self._lock:
+            x, y = self._measured(data, lo, hi)
+            s = self.state
+            c = {st: self.constants(st) for st in STATES}
+            model = self.model
+            bounds = self.profile_bounds() if bounds is None else dict(bounds)
+        res = fit_profile(model, x, y, bounds, mode=s["mode"], te=s["te"], constants=c,
+                          params=s["params"], units=s["units"], seed=seed, loss=loss, progress=progress,
+                          cancel=cancel, **options)
+        with self._lock:
+            self.last_fit = (res, self.revision, s)
+        return res
+
+    def auto_assign(self, *, tolerance=None, data=None, lo=None, hi=None, vary=None, tracking="auto",
+                    progress=None, cancel=None):
+        """Assign lines to the peaks of the measured spectrum. See
+        :func:`specnu.autoassign.auto_assign`. Returns a proposal for :meth:`accept`."""
+        from .autoassign import auto_assign
+        with self._lock:
+            x, y = self._measured(data, lo, hi)
+            s = self.state
+            c = {st: self.constants(st) for st in STATES}
+            model = self.model
+            vary = self.varied() if vary is None else list(vary)
+        res = auto_assign(model, x, y, mode=s["mode"], te=s["te"], constants=c, params=s["params"],
+                          units=s["units"], vary=vary, given=s["assignments"], tolerance=tolerance,
+                          tracking=tracking, progress=progress, cancel=cancel)
         with self._lock:
             self.last_fit = (res, self.revision, s)
         return res
 
     def accept(self, result=None):
-        """Apply a fit result (the latest by default) as one undoable edit."""
+        """Apply the result of a fit or of the automatic assignment (the latest by default) as one
+        undoable edit."""
         with self._lock:
             if self.last_fit is None or (result is not None and result is not self.last_fit[0]):
                 raise InputError("There is no fit result to accept.", "fit")
             result, _, before = self.last_fit
             if any(before[k] != self._state[k] for k in
-                   ("model", "units", "mode", "constants", "te", "vary", "assignments")):
+                   ("model", "units", "mode", "constants", "te", "vary", "assignments")
+                   + (() if hasattr(result, "residuals") else ("params",))):
                 raise InputError("The inputs changed after this fit. Run it again.", "fit")
             new = copy.deepcopy(self._state)
-            for p in result.params:
+            added = getattr(result, "assignments", [])
+            fit = getattr(result, "fit", result)            # of an automatic assignment
+            for p in fit.params if fit is not None else ():
                 value = p["value"]
                 if p["error"]:      # digits far below the error mean nothing
                     value = round(value, max(0, 5 - math.floor(math.log10(p["error"]))))
                 if p["state"] == "te":
                     new["te"] = value
+                elif p["state"] == "params":
+                    new["params"][p["name"]] = value
                 else:
                     new["constants"][p["state"]][p["name"]] = value
+            for a in new["assignments"]:
+                a |= getattr(fit, "relabel", {}).get(a["id"], {})
+            new["assignments"] += [dict(a, id=uuid.uuid4().hex[:8], active=True) for a in added]
             self._commit(new)
             self.last_fit = None
 

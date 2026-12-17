@@ -253,6 +253,25 @@ EXPORT int specnu_blocks(const Block* blocks, int64_t count, void* dsyevd, void*
     return blocks_avx2(blocks, count, dsyevd, zheevd, threads ? threads : p_core_threads());
 }
 
+EXPORT int specnu_sinkhorn(const double* a, int64_t m, const double* b, int64_t n, double r, int k,
+                           int iterations, double tol, double* loss, int threads) {
+    if (!cpu_ok()) return NO_AVX2;
+    if (m < 0 || n < 1 || !(r >= 0 && r < 1) || k < 1 || k > 10 || iterations < 1) return BAD_ARGUMENT;
+    return sinkhorn_avx2(a, m, b, n, r, k, iterations, tol, loss, threads ? threads : p_core_threads());
+}
+
+EXPORT int specnu_batch(const BatchState* lower, const BatchState* upper, const Pair* pairs, int64_t n_pairs,
+                        const Term* terms, const double* term_weight, int64_t n_terms, const double* trials,
+                        int64_t m, int64_t stride, double strength, double cutoff, double noise,
+                        int64_t max_lines, double x0, double dx, int64_t n, void* dsyevd, void* zheevd,
+                        double* out, int32_t* status, int threads) {
+    if (!cpu_ok()) return NO_AVX2;
+    if (m < 0 || n < 0 || n_pairs < 0 || !dsyevd || !zheevd) return BAD_ARGUMENT;
+    batch_avx2(lower, upper, pairs, n_pairs, terms, term_weight, n_terms, trials, m, stride, strength, cutoff,
+               noise, max_lines, x0, dx, n, dsyevd, zheevd, out, status, threads ? threads : p_core_threads());
+    return OK;
+}
+
 // Stops the pool; a later call starts it again. Never call this from DllMain.
 EXPORT void specnu_shutdown() {
     AcquireSRWLockExclusive(&life);

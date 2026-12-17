@@ -102,16 +102,20 @@ Status (2026-12-16): `[x]` done and tested on Windows only. `[~]` partly done, s
 One task per model, in the order of 02 section 6 or as the user decides (Q1).
 
 - [x] **T5.1** `spin-rotation-c1`, `coupled-states`, `linear-doublet`. See 08 for their tests.
-- [ ] **T5.x** Port `<model>`: Methoxy, multistate, singlet and triplet linear molecules.
+- [x] **T5.2** `asymmetric-multiplet`, `linear-multiplet`, `symmetric-top-e`, and opening old Methoxy and
+  triplet files. Tests: `tests/test_multiplets.py`.
+- [x] **T5.3** Nuclear-spin weights and level tracking. Tests: `tests/test_tracking.py`.
+- [ ] **T5.x** Port `<model>`: multistate and singlet linear molecules, All Methoxy.
   *Accept:* source version confirmed with the user; model suite passes; known physics doubts
   recorded in the docstring; `.svw` sizes added to its metadata.
 
 ## Phase 6: contour fits and release
 
-- [ ] **T6.1** `core/contour.py`: global search, then local refinement.
+- [x] **T6.1** `profilefit.py`: global search, then local refinement, then nested sampling. Also
+  `autoassign.py`. Tests: `tests/test_spectrum_fits.py`.
   *Accept:* recovers constants from a synthetic blended band; repeatable with a seed;
   cancellable.
-- [ ] **T6.2** Level and transition tables with filters.
+- [x] **T6.2** `tables.py`: level and transition tables with filters.
 - [ ] **T6.3** User guide, a "write your own model" guide, example notebook.
 - [ ] **T6.4** Wheel including web files.
   *Accept:* installs into a clean environment on each system and `launch()` works.
@@ -129,6 +133,11 @@ One task per model, in the order of 02 section 6 or as the user decides (Q1).
 - The build renames a DLL that is in use to `*.old` and deletes it at a later build.
 - MASM and C++ intrinsics came out equal within a few percent. P-cores only is the default;
   adding E-cores was slower for most jobs.
+- Batches of spectra (`native/batch.cpp`, `core/batch.py`): the energy matrix is H = sum c_k O_k, and the
+  O_k are taken from `model.levels` with unit constants. One trial runs on one thread, trials in parallel.
+- Sinkhorn (`native/transport.cpp`): with the cost |x - y| the kernel is a recursive filter, so an
+  iteration is O(n). Four spectra per vector. Denormal numbers made it several times slower, so they are
+  flushed to zero during the call.
 - Large pages need the "Lock pages in memory" right, which is off by default on Windows. That
   path is written but has never run. Without the right, normal pages are used.
 - MKL is not used: its `dsyevd` was about 10 % faster than scipy's OpenBLAS for n = 300 to 480, and

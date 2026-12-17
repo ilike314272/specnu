@@ -50,6 +50,53 @@ Useful methods: `undo()`, `redo()`, `assignments()`, `update_assignment()`,
 `remove_assignments()`, `remove_data()`. `s.state` is a copy of all settings. A value that is not
 allowed raises an error that names the field, and changes nothing.
 
+## Fit the whole spectrum
+
+```python
+bounds = {("excited", "A"): (5.3, 5.9), ("excited", "B"): (1.40, 1.48),
+          ("excited", "C"): (1.11, 1.19), ("te", "te"): (22498, 22502)}
+
+r = s.fit_profile(bounds, seed=0)           # about ten seconds
+print(r.summary())
+r.params                                    # value, error and bounds of each parameter
+r.samples                                   # draws from the posterior, one column per parameter
+r.solutions                                 # all solutions found, with their probabilities
+s.accept()
+```
+
+The states are `ground`, `excited`, `te` (name `te`) and `params` (`temperature`, `doppler`, `lorentz`,
+`mu_a`, `mu_b`, `mu_c`). Without bounds, those of `s.profile_bounds()` are used. Other arguments:
+`loss="wasserstein"`, `lo=` and `hi=` for a part of the spectrum, `trials=` for a longer search, `live=`
+for a finer error estimate, and `progress=` and `cancel=` for long runs. The same seed gives the same
+result on the same computer.
+
+The two losses are also available alone. Rows of `a` are compared with the spectrum `b`:
+
+```python
+from specnu.core.transport import sinkhorn, wasserstein
+sinkhorn(a, b, dx, blur=0.5)                # blur and dx in the same units
+```
+
+## Assign automatically
+
+```python
+r = s.auto_assign()                         # or tolerance=0.2, in the session's units
+r.found, r.expected, r.chance               # 29 of 29 lines have a peak, 0 would by chance
+s.accept()                                  # adds the lines and takes over the fitted constants
+```
+
+## Levels, lines and spin weights
+
+```python
+from specnu import tables
+t = tables.levels(s, "ground", filter="J<=5 Ka=1", sort="E")
+t["rows"][0]["label"], t["rows"][0]["E"]
+open("lines.tsv", "w").write(tables.to_tsv(tables.lines(s, filter="int>0.01", limit=None)))
+
+s.model.spin_classes                        # which levels spin_1, spin_2, ... belong to
+s.update({"params": {"spin_1": 1, "spin_2": 3, "spin_3": 3, "spin_4": 1}})
+```
+
 ## Old SpecView files
 
 ```python
@@ -123,7 +170,8 @@ It then appears in the **Model** menu. Two things make a model fast:
   `strengths(...)`.
 - **`core.blocks.solve_blocks`** diagonalises many small matrices at once on the P-cores.
 
-Both fall back to numpy if the compiled part is missing.
+Both fall back to numpy if the compiled part is missing. A model whose energy matrix is linear in its
+constants, and that has `operators(...)`, also works with the fast whole-spectrum fit.
 
 The simplest built-in model,
 [`asymmetric_top.py`](../src/specnu/models/asymmetric_top.py), is a good pattern. Its tests in
@@ -134,7 +182,7 @@ derivatives against small steps.
 
 ```
 python -m specnu.native.build               build the compiled part (Windows, Visual Studio C++ tools)
-python -m specnu.bench                      measure this computer, about four minutes
+python -m specnu.bench                      measure this computer, about 5 minutes
 python -m specnu.bench --only "line list"   only some cases
 python -m specnu.bench --json result.json   keep all numbers
 ```

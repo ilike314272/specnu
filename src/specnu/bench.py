@@ -3,7 +3,8 @@
 Every case runs up to three ways: the numpy version, the native code on one thread and the native
 code on all P-cores. Each is repeated for a while and the fastest run counts, because everything
 that disturbs a run makes it slower; the median is in the JSON file. The cache on disk is not
-used. The numpy version of the levels also runs on several threads. Nothing here runs on the graphics card, whose name is recorded only to describe the machine.
+used. The numpy version of the levels also runs on several threads. Nothing here runs on the graphics
+card, whose name is recorded only to describe the machine.
 """
 from __future__ import annotations
 
@@ -22,8 +23,10 @@ from pathlib import Path
 import numpy as np
 
 from . import Session, __version__, native
+from .core.batch import Batch
 from .core.profile import decimate, synthesize
 from .core.simulate import line_list
+from .core.transport import sinkhorn
 from .models import get_model
 
 WAYS = ("numpy", "native, 1 thread", "native, P-cores")
@@ -66,6 +69,9 @@ def machine() -> dict:
 
 # ---- the cases --------------------------------------------------------------------------------
 
+_threads = [0]                  # for the functions that are told the number of threads
+
+
 @contextmanager
 def _way(name):
     """Make the package use numpy, or the native code with a given number of threads."""
@@ -77,8 +83,10 @@ def _way(name):
         elif name == WAYS[1]:
             for k in fns:
                 setattr(native, k, functools.partial(old[k], _threads=1))
+            _threads[0] = 1
         yield
     finally:
+        _threads[0] = 0
         for k, f in old.items():
             setattr(native, k, f)
 
@@ -92,6 +100,11 @@ MOLECULES = {
     "spin-rotation-c1": (_SPIN | {"eab": .004, "ebc": .001, "eac": .002}, {"eaa": .02}),
     "coupled-states": (_SPIN, {"states": 2, "dE": 5.0, "aa": -40.0, "Ga": .5}),
     "linear-doublet": ({"B": .4, "D": 1e-7, "gamma": .01}, {"Lambda": 1, "B": .38, "Aso": 60.0}),
+    "asymmetric-multiplet": (_SPIN | {"mult": 3}, {"mult": 3, "Dss": .3, "Ess": .02}),
+    "linear-multiplet": ({"mult": 3, "B": .4, "D": 1e-7, "gamma": -.01, "lambda": 2.0},
+                         {"mult": 3, "Lambda": 1, "B": .38, "Aso": 60.0}),
+    "symmetric-top-e": ({"E": 0, "A": 1.9, "B": .32},
+                        {"E": 1, "A": 1.92, "B": .31, "Aso": -60.0, "Azt": .6}),
 }
 
 
@@ -99,7 +112,7 @@ def _constants(name):
     m = get_model(name)
     out = []
     for excited, special in zip((False, True), MOLECULES[name]):
-        values = dict(_ROTOR) if name != "linear-doublet" else {}
+        values = {} if name.startswith("linear") else dict(_ROTOR)
         if excited and values:
             values["A"] *= 1.02
         values.update(special)
@@ -162,6 +175,51 @@ def _step_case(name, jmax, temperature):
     return f"Whole step: {m.title}, J max {jmax}", "change A, simulate, plot", run
 
 
+def _batch_case(name, jmax, trials):
+    """Spectra of many sets of constants at once, as in the search of a profile fit."""
+    m, g, x = _constants(name)
+    rng, n = np.random.default_rng(0), 2048
+    rows = np.repeat(np.concatenate([g, x, [15000.0, 30.0, .02, .01, 1.0, .7, .4]])[None], trials, 0)
+    at = len(g) + [c.name for c in m.constants].index("B")
+    rows[:, at] *= 1 + .02 * rng.uniform(-1, 1, trials)
+    made = {}
+
+    def run():
+        way = native.available()
+        if way not in made:
+            made[way] = Batch(m, g, x, rotational=False, jmax=jmax, units="cm-1", cutoff=1e-4,
+                              x0=14985.0, dx=30 / n, n=n)
+        return made[way].spectra(rows, _threads=_threads[0])
+    return f"Batch of spectra: {m.title}, J max {jmax}", f"{trials} spectra of {n:,} points", run
+
+
+def _sinkhorn_case(spectra, points):
+    rng = np.random.default_rng(0)
+    a = rng.exponential(size=(spectra, points)) ** 4
+    b = rng.exponential(size=points) ** 4
+    return ("Sinkhorn divergence", f"{spectra} spectra of {points:,} points",
+            lambda: sinkhorn(a, b, .01, blur=.3, _threads=_threads[0]))
+
+
+def _fit_case(kind, jmax):
+    """A whole fit to a simulated spectrum with noise, from constants that are 1 % off."""
+    m, g, x = _constants("asymmetric-top")
+    s, names = Session("asymmetric-top"), [c.name for c in m.constants]
+    s.update({"units": "cm-1", "te": 15000.0,
+              "params": {"jmax": jmax, "temperature": 12.0, "doppler": .01, "lorentz": .005},
+              "constants": {state: dict(zip(names, c.tolist()))
+                            for state, c in (("ground", g), ("excited", x))}})
+    at, y = s.profile(14988.0, 15012.0, 12_001)
+    y = y / y.max() + np.random.default_rng(0).normal(0, .01, len(y))
+    s.load_data((at, y))
+    off = .01 if kind == "Profile fit" else 3e-4
+    s.update({"vary": {"excited": ["A", "B", "C"], "te": True},
+              "constants": {"excited": {k: float(x[names.index(k)]) * (1 + off * f)
+                                        for k, f in (("A", 1), ("B", -1), ("C", .5))}}})
+    run = s.fit_profile if kind == "Profile fit" else s.auto_assign
+    return f"{kind}: 4 parameters", f"{len(s.simulate().lines):,} lines, 12,001 points", lambda: run()
+
+
 def _sparse_case(n, storage):
     """Lowest 10 of a random sparse symmetric matrix, with the matrix kept in different places."""
     import scipy.sparse as sp
@@ -207,6 +265,16 @@ def cases(quick=False):
         out.append((_lines_case, ("spin-rotation", 150, 300), WAYS))
     out += [(_step_case, (n, j if quick else 30, t), WAYS)
             for n, j, t in [("asymmetric-top", 20, 60), *both]]
+    out += [(_batch_case, a, WAYS) for a in [
+        ("asymmetric-top", 12 if big else 5, 64 if big else 4),
+        ("spin-rotation", 12 if big else 5, 64 if big else 4),
+        ("coupled-states", 12 if big else 4, 32 if big else 2),
+        ("linear-multiplet", 25 if big else 5, 64 if big else 4),
+        ("symmetric-top-e", 12 if big else 4, 32 if big else 2)]]
+    out.append((_sinkhorn_case, (256, 2048) if big else (8, 256), WAYS))
+    if big:
+        out += [(_fit_case, ("Automatic assignment", 14), WAYS[2:]),
+                (_fit_case, ("Profile fit", 14), WAYS[2:])]
     out += [(_sparse_case, (300_000 if big else 3000, s), ("",))
             for s in ("memory", "compressed memory", "disk")]
     return out
@@ -291,7 +359,7 @@ def markdown(result) -> str:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="python -m specnu.bench", description="Measure how fast "
-                                 "specnu is on this computer. Takes about four minutes.")
+                                 "specnu is on this computer. Takes about 5 minutes.")
     ap.add_argument("--quick", action="store_true", help="small cases only, to see that all works")
     ap.add_argument("--only", default="", metavar="TEXT", help="only cases with TEXT in the name")
     ap.add_argument("--markdown", action="store_true", help="print a Markdown table at the end")

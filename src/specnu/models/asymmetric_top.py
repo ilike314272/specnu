@@ -161,6 +161,9 @@ class AsymmetricTop:
     name = "asymmetric-top"
     title = "Asymmetric top"
     qn_names = ("J", "Ka", "Kc")
+    exact_labels = True
+    spin_classes = ("Ka even, Kc even", "Ka even, Kc odd", "Ka odd, Kc even", "Ka odd, Kc odd")
+
     constants = (
         Constant("A", 5.65586966, "Rotational constant, a axis"),
         Constant("B", 1.45190753, "Rotational constant, b axis"),
@@ -183,6 +186,9 @@ class AsymmetricTop:
         qn = np.column_stack([J, (i + 1) // 2, (2 * J - i + 1) // 2]).astype(np.int32)
         return Levels(J.astype(np.int32), qn, np.concatenate([b[0] for b in blocks]),
                       np.arange(jmax + 2, dtype=np.int64) ** 2, tuple(b[1] for b in blocks))
+
+    def spin_class(self, levels):
+        return 2 * (levels.qn[:, 1] % 2) + levels.qn[:, 2] % 2
 
     def block_pairs(self, lower, upper):
         n = len(upper.vectors)

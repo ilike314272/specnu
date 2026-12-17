@@ -67,7 +67,7 @@ LAYOUTS = {
     "Sandhya Watson": ({0: 17}, 16), "AsySRcomplex": ({0: 17}, 16),
     "AsySRcomplex2stsMulti": ({0: 50, 1: 50}, 50),
     "Linear Doublet": (_LINEAR, 8), "Linear(S=1/2)": ({0: 3, 1: 6, 2: 6, 3: 6, 4: 6}, 8),
-    # known, but there is no such model here: read() works, open_legacy() explains
+    "Methoxy_Liu": ({0: 24, 1: 28, 2: 11, 3: 28}, 51),
     "Diatomic Triplet Sigma (heteronuclear)": ({0: 5}, 8),
 }
 
@@ -324,6 +324,42 @@ def _two_state(c, type_):
     return [(new, names | {17: None, 18: None, 19: "dE"}, split / 2)]
 
 
+_METHOXY = {0: "A", 2: "DK", 3: "DJK", 4: "DJ", 5: "Ga", 6: "eta", 7: "etaK", 8: "aa", 9: "aD",
+            10: "eaa", 12: "e1", 13: "e2a", 14: "e2b", 15: "h1", 16: "h2"}
+_SYMMETRIC = {"DJ": "DN", "DJK": "DNK", "Ga": "Azt", "aa": "Aso"}
+
+
+def _methoxy(c, type_, symmetric):
+    if type_ == 2:
+        raise InputError("Files with the state type 'case B' of this model are not supported.", "file")
+    c = list(c) + [0.0] * (28 - len(c))
+    one = type_ == 0 or not any(c[i] for i in (*range(5, 10), *range(12, 22), 23, 24, 27))
+    names = {i: n for i, n in _METHOXY.items() if not one or i in (0, 2, 3, 4, 10)}
+    new = {n: c[i] for i, n in names.items()}
+    if not one:
+        new |= {"e2a": 2 * c[13], "e2b": 2 * c[14]}
+    if symmetric:
+        new = {_SYMMETRIC.get(n, n): v for n, v in new.items()}
+        names = {i: _SYMMETRIC.get(n, n) for i, n in names.items()} | {1: "B", 11: "ebc"}
+        return [(new | {"E": int(not one), "B": c[1], "ebc": c[11]}, names, 0.0)]
+    new |= {"states": 2 - one, "B": c[1] + c[22], "C": c[1] - c[22],
+            "ebb": c[11] + c[25] / 2, "ecc": c[11] - c[25] / 2, "eab": c[26]}
+    names |= {1: "B", 11: "ebb", 22: "C", 25: "ecc", 26: "eab"}
+    if one:
+        return [(new, names, 0.0)]
+    new |= {"dE": -c[23], "Gb": c[27]}
+    names |= {23: "dE", 24: "ab", 27: "Gb"}
+    # two versions of the program tilted the spin-orbit axis in different ways
+    tilt = (c[8] * math.tan(math.radians(c[24])), -c[8] * c[24] * 3.1415 / 180 - 2 * c[27])
+    return [(new | {"ab": t}, names, c[23] / 2) for t in (tilt if c[24] or c[27] else tilt[:1])]
+
+
+def _triplet(c, _type):
+    names = dict(enumerate(("B", "D", "lambda", "lambdaD", "gamma")))
+    return [({n: c[i] for i, n in names.items()} | {"lambdaD": -c[3], "mult": 3, "Lambda": 0,
+                                                    "minus": 1}, names, 0.0)]
+
+
 _WRONG = ("The SpecView program for this model is known to calculate spin-rotation incorrectly, "
           "which explains such differences.")
 _WRONG_LINEAR = ("The SpecView program calculated Lambda doubling and spin-rotation of Pi and "
@@ -348,6 +384,15 @@ def _converter(doc):
         return "coupled-states", _two_state
     if m.startswith("Linear"):
         return "linear-doublet", _linear
+    if m == "Methoxy_Liu":
+        symmetric = not any(any(c[22:]) for c in (doc.ground, doc.excited))
+        return ("symmetric-top-e" if symmetric else "coupled-states",
+                lambda c, t: _methoxy(c, t, symmetric))
+    if m.startswith("Diatomic Triplet"):
+        for line in doc.lines:              # J, not 2J
+            line.lower_qn, line.upper_qn = ((2 * q[0], *q[1:]) if q else q
+                                            for q in (line.lower_qn, line.upper_qn))
+        return "linear-multiplet", _triplet
     raise InputError(f"specnu has no model for {m!r} files.", "file")
 
 
@@ -442,21 +487,29 @@ def convert(doc: Document):
         params["doppler"] = 0.005 * {"cm-1": 1, "GHz": 29.9792458, "MHz": 29979.2458}[units]
         notes.append("Both line widths were 0. The Doppler width is now "
                      f"{params['doppler']:g} {units}.")
-    weights = (1.0, 1.0, 0.0) if model.name == "linear-doublet" else p[9:12]
+    methoxy = doc.model == "Methoxy_Liu"
+    weights = ((1.0, 1.0, 0.0) if model.name.startswith("linear") else
+               (p[13], p[12], 0.0) if methoxy else p[9:12])
     if not any(weights):
         notes.append("All transition weights were 0. The a component is now 1 D.")
         weights = (1.0, 0.0, 0.0)
     params |= dict(zip(("mu_a", "mu_b", "mu_c"), (math.sqrt(abs(w)) for w in weights)))
 
     if model.name == "coupled-states":
-        second = p[13:16] if p[12] else (p[9], p[11], p[10])
+        second = ((0.0, 0.0, p[12]) if methoxy else p[13:16] if p[12] else (p[9], p[11], p[10]))
         notes.append("Check the dipole components: how the two electronic states interfere in "
                      "the intensities is defined differently here.")
-        if any(c[i] for c in (doc.ground, doc.excited) for i in (3, 4, 5)):
+        if any(c[i] for c in (doc.ground, doc.excited) for i in (3, 4, 5)) and not methoxy:
             notes.append("The constants Dz, Dx and D3 are not part of this model and were left out.")
-        if p[16]:
+        if p[16] and not methoxy:
             notes.append("The transition dipole was given as an angle. Enter its components "
                          "yourself.")
+    if methoxy:
+        if any(any(c[17:22]) for c in (doc.ground, doc.excited)):
+            notes.append("The constants h_1N to h_4 are not part of this model and were left out.")
+        if any(t == 0 and any(c[5:10] + c[12:22] + c[23:])
+               for c, t in ((doc.ground, doc.ground_type), (doc.excited, doc.excited_type))):
+            notes.append("A 2-A state had constants that only a 2-E state has. They were left out.")
     top = max([q[0] for l in doc.lines for q in (l.lower_qn, l.upper_qn) if q], default=1)
     need = min(max(params["jmax"], (top - 1) // 2), PARAMETERS["jmax"][2])
 
@@ -474,7 +527,7 @@ def convert(doc: Document):
                  if getattr(l, e + "_energy") is not None and getattr(l, e + "_qn")]
             options.append((float(np.median(d)) if d else 0.0, new, names, offset, levels))
         chosen.append(min(options, key=lambda o: o[0]))
-        if len(options) > 1 and any(c[11:15]) and options[0][0] == options[1][0]:
+        if len(options) > 1 and not methoxy and any(c[11:15]) and options[0][0] == options[1][0]:
             notes.append("This model existed in two versions with different spin-rotation "
                          "constants, and the file has no energies to tell them apart. Check "
                          "eaa to eab.")

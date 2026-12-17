@@ -175,6 +175,8 @@ class SpinRotation:
     name = "spin-rotation"
     title = "Doublet with spin-rotation"
     qn_names = ("N", "Ka", "Kc", "2J")
+    spin_classes = ("Ka even, Kc even", "Ka even, Kc odd", "Ka odd, Kc even", "Ka odd, Kc odd")
+
     constants = AsymmetricTop.constants + (
         Constant("eaa", 0.0, "Spin-rotation, a axis"),
         Constant("ebb", 0.0, "Spin-rotation, b axis"),
@@ -202,6 +204,9 @@ class SpinRotation:
     def jmax_for(self, qn):
         """Smallest `jmax` that contains the given levels."""
         return int((np.asarray(qn)[:, 3].max() - 1) // 2)
+
+    def spin_class(self, levels):
+        return 2 * (levels.qn[:, 1] % 2) + levels.qn[:, 2] % 2
 
     def block_pairs(self, lower, upper):
         n = len(upper.vectors) // 2

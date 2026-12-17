@@ -80,6 +80,8 @@ class LinearDoublet:
     name = "linear-doublet"
     title = "Linear molecule, doublet states"
     qn_names = ("N", "e/f", "2J")
+    exact_labels = True
+    spin_classes = ("Parity +", "Parity -")
     constants = (
         Constant("Lambda", 0, "0 for a Sigma state, 1 for Pi, 2 for Delta", excited=1,
                  kind="count", lo=0, hi=9),
@@ -118,6 +120,10 @@ class LinearDoublet:
 
     def jmax_for(self, qn):
         return int((np.asarray(qn)[:, 2].max() - 1) // 2)
+
+    def spin_class(self, levels):
+        """Parity (-1)^(J - 1/2) for e, the opposite for f."""
+        return ((levels.qn[:, 2] // 2) % 2) ^ (levels.qn[:, 1] < 0)
 
     def block_pairs(self, lower, upper):
         n = len(upper.vectors)

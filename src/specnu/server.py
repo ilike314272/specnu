@@ -31,7 +31,7 @@ from urllib.parse import parse_qsl, quote, unquote
 
 import numpy as np
 
-from . import cache
+from . import cache, tables
 from .core.profile import hwhm
 from .models import get_model, list_models
 from .session import PARAMETERS, InputError, Session, SimulationError
@@ -154,7 +154,8 @@ def state_document(session: Session) -> dict:
             "model": {"name": model.name, "title": model.title,
                       "qn_names": list(model.qn_names),
                       "constants": [{"name": c.name, "help": c.help, "kind": c.kind}
-                                    for c in model.constants]},
+                                    for c in model.constants],
+                      "spin_classes": list(getattr(model, "spin_classes", ()))},
             "models": [{"name": k, "title": get_model(k).title} for k in list_models()],
             "param_limits": {k: [v[1], v[2]] for k, v in PARAMETERS.items()},
             "datasets": [{"id": d.id, "name": d.name, "n": len(d.x),
@@ -433,6 +434,138 @@ def _fit(q):
     return {"fit": result.to_dict(), "summary": result.summary()}
 
 
+class Job:
+    """A long fit in its own thread. The page asks for its progress."""
+
+    def __init__(self, server, kind, work):
+        self.kind, self.cancel = kind, threading.Event()
+        self.stage, self.fraction, self.loss = "start", None, None
+        self.result = self.error = None
+        self.started, self.ended = time.monotonic(), None
+        if server.closing.is_set():
+            self.cancel.set()
+        self._server, self._work = server, work
+        self.thread = threading.Thread(target=self._run, name=f"specnu-{kind}", daemon=True)
+
+    def _run(self):
+        try:
+            with _numeric():
+                r = self._work(self)
+            self.result = {"result": r.to_dict(), "summary": r.summary()}
+        except (InputError, SimulationError) as e:
+            self.error = {"message": str(e), "field": getattr(e, "field", None)}
+        except Exception as e:                              # shown on the page, not lost in a thread
+            traceback.print_exc()
+            self.error = {"message": f"The fit failed: {e}", "field": None}
+        finally:
+            self.ended = time.monotonic()
+            self._server.fitting.release()
+
+    def document(self) -> dict:
+        return {"kind": self.kind, "running": self.ended is None, "stage": self.stage,
+                "fraction": self.fraction, "loss": self.loss,
+                "seconds": (self.ended or time.monotonic()) - self.started,
+                "cancelled": self.cancel.is_set(), "error": self.error, **(self.result or {})}
+
+
+def _start(q, kind, work):
+    if not q.server.fitting.acquire(blocking=False):
+        raise HttpError(409, "A fit is already running.", "fit")
+    try:
+        q.server.job = job = Job(q.server, kind, work)
+        job.thread.start()
+    except BaseException:
+        q.server.fitting.release()
+        raise
+    return job.document()
+
+
+def _part(d) -> dict:
+    """The optional range of the data that a fit uses."""
+    out = {k: None if d.get(k) is None else _float(d[k], k) for k in ("lo", "hi")}
+    if None not in out.values() and not out["hi"] > out["lo"]:
+        raise InputError("The range needs hi > lo.", "hi")
+    if not isinstance(d.get("data"), (str, type(None))):
+        raise InputError("Expected the id of a data set.", "data")
+    return out | {"data": d.get("data")}
+
+
+def _bounds(q):
+    d = _object(q.body, "keys")
+    with _malformed():
+        keys = None if d.get("keys") is None else [(str(a), str(b)) for a, b in d["keys"]]
+        found = q.session.profile_bounds(keys)
+    return {"bounds": [{"state": s, "name": n, "lo": a, "hi": b} for (s, n), (a, b) in found.items()]}
+
+
+def _profile_fit(q):
+    d = _object(q.body, "bounds", "seed", "loss", "lo", "hi", "data")
+    rows = d.get("bounds")
+    if not isinstance(rows, list) or not rows or not all(isinstance(r, dict) for r in rows):
+        raise InputError("Choose at least one parameter to fit.", "bounds")
+    bounds = {}
+    for r in rows:
+        key = str(r.get("state")), str(r.get("name"))
+        where = f"{key[0]}.{key[1]}"
+        bounds[key] = _float(r.get("lo"), where), _float(r.get("hi"), where)
+    seed = _integer(d, "seed", 0, 0, 2 ** 32 - 1)
+    loss, part = d.get("loss", "sinkhorn"), _part(d)
+    if loss not in ("sinkhorn", "wasserstein"):
+        raise InputError("The loss must be sinkhorn or wasserstein.", "loss")
+
+    def work(job):
+        def progress(stage, fraction, loss):
+            job.stage, job.fraction = stage, float(fraction)
+            job.loss = float(loss) if loss is not None and math.isfinite(loss) else None
+        return q.session.fit_profile(bounds, seed=seed, loss=loss, progress=progress,
+                                     cancel=job.cancel, **part)
+    return _start(q, "profile", work)
+
+
+def _auto_assign(q):
+    d = _object(q.body, "tolerance", "lo", "hi", "data")
+    tolerance = None if d.get("tolerance") is None else _float(d["tolerance"], "tolerance")
+    part = _part(d)
+
+    def work(job):
+        def progress(number, lines):
+            job.stage, job.fraction = f"round {number}, {lines} lines", None
+        return q.session.auto_assign(tolerance=tolerance, progress=progress, cancel=job.cancel, **part)
+    return _start(q, "assign", work)
+
+
+def _job(q):
+    job = q.server.job
+    return {"kind": None, "running": False} if job is None else job.document()
+
+
+def _cancel_job(q):
+    if q.server.job is not None:
+        q.server.job.cancel.set()
+    return _job(q)
+
+
+def _table(q):
+    get = q.query.get
+    options = {"filter": get("filter", "")[:500], "sort": get("sort", ""),
+               "descending": get("descending", "0") == "1"}
+    s = snapshot(q.session)
+    text = get("format") == "tsv"
+    options |= {"offset": 0 if text else _integer(q.query, "offset", 0, 0, 10 ** 9),
+                "limit": None if text else _integer(q.query, "limit", 200, 1, 2000)}
+    if q.arg == "lines":
+        table, name = tables.lines(s, **options | {"sort": options["sort"] or "nu"}), "lines"
+    elif q.arg in ("ground", "excited"):
+        table, name = tables.levels(s, q.arg, **options), f"levels-{q.arg}"
+    else:
+        raise HttpError(404, "There is no such table.", "table")
+    if text:
+        title = s.state["title"].strip()[:80] or "specnu"
+        return Reply(tables.to_tsv(table).encode(), "text/tab-separated-values; charset=utf-8",
+                     f"{title}-{name}.tsv")
+    return table | {"revision": s.revision}
+
+
 def _accept(q):
     q.session.accept()
     return _state(q)
@@ -474,6 +607,12 @@ ROUTES = {
     "assignments/remove": {"POST": (_remove_assignments, MAX_JSON)},
     "fit": {"POST": (_fit, MAX_JSON)},
     "fit/accept": {"POST": (_accept, MAX_JSON)},
+    "fit/bounds": {"POST": (_bounds, MAX_JSON)},
+    "fit/profile": {"POST": (_profile_fit, MAX_JSON)},
+    "fit/assign": {"POST": (_auto_assign, MAX_JSON)},
+    "fit/job": {"GET": (_job, 0)},
+    "fit/cancel": {"POST": (_cancel_job, MAX_JSON)},
+    "table/": {"GET": (_table, 0)},
     "open": {"POST": (_open, MAX_FILE)},
     "cache": {"GET": (_cache_info, 0)},
     "cache/clear": {"POST": (_clear_cache, MAX_JSON)},
@@ -631,6 +770,7 @@ class Server(ThreadingHTTPServer):
         self.session = session
         self.token = secrets.token_urlsafe(32)
         self.fitting, self.closing = threading.Lock(), threading.Event()
+        self.job: Job | None = None
         self.files = {f"/{p.name}": p for p in WEB.glob("*")
                       if p.suffix in CONTENT_TYPES and p.is_file()
                       and (p.suffix != ".html" or p.name == "index.html")}
@@ -727,6 +867,8 @@ class App:
             if not self._closed:
                 self._closed = True
                 self._server.closing.set()      # ends a running fit
+                if self._server.job is not None:
+                    self._server.job.cancel.set()
                 self._server.shutdown()
                 self._server.server_close()
                 self._server.drop_connections()

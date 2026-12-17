@@ -81,6 +81,7 @@ async function reconnect() {
   try {
     const again = !!S;
     applyState(await call('GET', 'state'), true);
+    resumeJob();
     if (again) say('Connected.');
   } catch (e) {
     if (e.kind === 'network') retryTimer = setTimeout(reconnect, 2000); else report(e);
@@ -165,7 +166,7 @@ class Field {
     this.error = el('p', { className: 'error', id: `err-${++errorId}`, hidden: true });
     this.error.setAttribute('role', 'alert');
     (errors ?? input.parentElement).append(this.error);
-    input.addEventListener('input', () => { this.dirty = true; });
+    input.addEventListener('input', () => { this.dirty = true; this.failed = false; });
     input.addEventListener('blur', () => { if (!this.failed) this.commit(); });
     input.addEventListener('keydown', e => {
       if (e.key === 'Enter') { e.preventDefault(); this.commit(); }
@@ -294,8 +295,10 @@ function applyState(doc, force = false) {
     plot.rescale(f);
     zeroStep = Number((zeroStep * f).toPrecision(3));
     epoch++;
+    bounds.clear(); plot.highlight = null;
   }
-  if (old && (old.state.mode !== s.mode || old.state.model !== s.model)) { epoch++; showAll = true; }
+  if (old && (old.state.mode !== s.mode || old.state.model !== s.model)) { epoch++; showAll = true; bounds.clear(); plot.highlight = null; }
+  if (old && old.state.model !== s.model) { table.filter = { ground: '', excited: '', lines: '' }; table.sort = {}; filterField.revert(); }
   const ids = new Set(doc.datasets.map(d => d.id));
   seriesSlot = new Map([...seriesSlot].filter(([id]) => ids.has(id)));
   for (const d of doc.datasets) {
@@ -322,7 +325,7 @@ function applyState(doc, force = false) {
   document.title = s.title ? `${s.title} – specnu` : 'specnu';
   $('line-count').textContent = doc.stats.n_lines.toLocaleString('en');
   $('rms').textContent = doc.stats.rms === null ? '–' : `${sig(doc.stats.rms)} ${UNIT[s.units]}`;
-  showUnsaved(); showWarnings(); showData(); showAssignments(); showFit();
+  showUnsaved(); showWarnings(); showData(); showAssignments(); showFit(); showTable();
   if (showAll) resetView();
   showView();
   plot.draw();
@@ -360,6 +363,7 @@ const PARAMS = {                          // label, unit ('unit' = session unit)
   doppler: ['Doppler HWHM', 'unit', 'Gaussian half width at half maximum'],
   lorentz: ['Lorentz HWHM', 'unit', 'Lorentzian half width at half maximum'],
   cutoff: ['Cutoff', '× strongest', 'Lines weaker than this fraction of the strongest are left out'],
+  ...Object.fromEntries([0, 1, 2, 3].map(i => [`spin_${i + 1}`, ['', '', 'Nuclear-spin weight of these levels. Only the ratios matter.']])),
   mu_a: ['Dipole μa', 'D', ''], mu_b: ['Dipole μb', 'D', ''], mu_c: ['Dipole μc', 'D', ''],
 };
 const built = [];                         // fields that belong to the current model
@@ -411,8 +415,10 @@ function build() {
   const longest = Math.max(...S.model.constants.map(k => k.name.length));
   $('constants').querySelector('th').style.width = `max(34px, ${longest + 1}ch)`;
 
-  $('params').replaceChildren(...Object.keys(S.state.params).map(k => {
-    const [label, unit, help] = PARAMS[k] ?? [k, '', ''], lim = S.param_limits?.[k];
+  const classes = S.model.spin_classes, spinOf = k => /^spin_\d$/.test(k) ? Number(k.slice(5)) - 1 : -1;
+  $('params').replaceChildren(...Object.keys(S.state.params).filter(k => spinOf(k) < classes.length).map(k => {
+    const [name, unit, help] = PARAMS[k] ?? [k, '', ''], lim = S.param_limits?.[k];
+    const label = spinOf(k) < 0 ? name : `Spin weight ${classes[spinOf(k)]}`;
     const input = el('input', { type: 'text', inputMode: 'decimal', autocomplete: 'off', spellcheck: false, id: `param-${k}` });
     const small = el('small', {}, unit === 'unit' ? '' : unit);
     if (unit === 'unit') small.dataset.unit = '';
@@ -723,16 +729,15 @@ $('clear').onclick = () => post('assignments/remove', { ids: S.assignments.map(a
 let fit = null, fitting = false;          // fit: {fit, summary, inputs, units, accepted}
 
 /** Everything a fit depends on. It can only be accepted while this is unchanged. */
-const fitInputs = d => JSON.stringify([d.state.model, d.state.units, d.state.mode, d.state.te, d.state.constants, d.state.vary,
-  d.assignments.map(a => [a.id, a.observed, a.weight, a.active])]);
+const fitInputs = (d, kind) => JSON.stringify([d.state.model, d.state.units, d.state.mode, d.state.te, d.state.constants, d.state.vary,
+  kind === 'lines' ? null : d.state.params, d.assignments.map(a => [a.id, a.observed, a.weight, a.active])]);
 
 function showFit() {
-  const f = S.fit, box = $('fit-result');
-  $('fit').disabled = !f.ready || fitting;
-  $('fit').textContent = fitting ? 'Fitting…' : 'Fit';
-  const why = f.ready ? `${f.n_active} lines, ${f.n_vary} constant${f.n_vary === 1 ? '' : 's'}` : f.reason;
+  const box = $('fit-result'), [ready, why] = showMethod();
+  $('fit').disabled = !ready || fitting;
+  $('fit').textContent = fitting ? 'Working…' : $('method').value === 'assign' ? 'Assign' : 'Fit';
   if ($('fit-reason').textContent !== why) $('fit-reason').textContent = why;
-  const stale = !!fit && !fit.accepted && fit.inputs !== fitInputs(S);
+  const stale = !!fit && !fit.accepted && fit.inputs !== fitInputs(S, fit.kind);
   if (box.shown?.[0] === fit && box.shown[1] === stale && box.shown[2] === fit?.accepted) return;
   box.shown = [fit, stale, fit?.accepted];
   if (!fit) { box.replaceChildren(); return; }
@@ -758,10 +763,171 @@ function showFit() {
     try { await navigator.clipboard.writeText(fit.summary); say('Summary copied.'); }
     catch { getSelection().selectAllChildren(pre); say('Press Ctrl+C to copy the selected summary.'); }
   };
+  const u = UNIT[fit.units], more = [], lines = fit.kind === 'assign' ? r.fit : r;       // lines: the fit inside
+  let text;
+  if (fit.kind === 'profile') {
+    text = `rms residual ${sig(100 * r.rms)}% of the strongest point. ${r.evaluations.toLocaleString('en')} spectra compared.`;
+    const other = r.solutions.filter(s => s.probability > 0.01);
+    if (other.length > 1) more.push(el('p', {}, `Solutions found: ${other.length}, with probabilities ${other.map(s => sig(s.probability)).join(', ')}. The best one is shown.`));
+  } else if (fit.kind === 'assign') {
+    text = `${r.assignments.length} lines assigned. Of ${r.expected} lines that should be visible alone, ${r.found} have a peak; ${Math.round(r.chance)} would by chance.`
+      + (lines ? ` rms ${sig(lines.rms)} ${u}.` : '');
+  } else text = `${r.n_lines} lines, ${r.n_params} parameters. rms ${sig(r.rms)} ${u}.`;
   box.replaceChildren(
-    ...(r.converged ? [] : [el('p', { className: 'warn' }, r.message || 'Not converged.')]),
-    buttons, el('p', {}, `${r.n_lines} lines, ${r.n_params} parameters. rms ${sig(r.rms)} ${UNIT[fit.units]}.`),
-    ...r.warnings.map(w => el('p', { className: 'warn' }, w)), fitTable(r), el('div', { className: 'row' }, copy), pre);
+    ...(lines?.converged === false ? [el('p', { className: 'warn' }, lines.message || 'Not converged.')] : []),
+    buttons, el('p', {}, text), ...r.warnings.map(w => el('p', { className: 'warn' }, w)), ...more,
+    ...(lines ? [fitTable(lines)] : []), el('div', { className: 'row' }, copy), pre);
+}
+
+// ---- methods: the assigned lines, automatic assignment, the whole spectrum ------------
+
+const METHOD_HELP = {
+  lines: 'Least squares on the positions of the lines you assigned.',
+  assign: 'Matches calculated lines to measured peaks and fits the ticked constants, round after round. Start within a few line widths.',
+  profile: 'Compares whole spectra, so no assignments are needed. It searches between the bounds and then gives errors by nested sampling. This takes 10 seconds to a minute.',
+};
+const FITTABLE = ['temperature', 'doppler', 'lorentz', 'mu_a', 'mu_b', 'mu_c'];
+const bounds = new Map();                 // 'state.name' -> {state, name, lo, hi, edited}
+const extra = new Set();                  // parameters to fit besides the ticked constants
+const boundRows = new Map();
+let asked = '', seed = 0, tolerance = null;
+
+const boundLabel = (state, name) => state === 'te' ? 'Te' : state === 'params' ? PARAMS[name][0] : `${name} ${state}`;
+function wantedBounds() {
+  const v = S.state.vary, rot = S.state.mode === 'rotational';
+  const of = st => S.model.constants.map(c => c.name).filter(n => v[st].includes(n)).map(n => [st, n]);
+  return [...of('ground'), ...(rot ? [] : of('excited')), ...(!rot && v.te ? [['te', 'te']] : []), ...[...extra].map(n => ['params', n])];
+}
+
+/** Show the form of the chosen method. Returns whether it can run, and why not. */
+function showMethod() {
+  const m = $('method').value, profile = m === 'profile', f = S.fit;
+  if ($('method-help').textContent !== METHOD_HELP[m]) $('method-help').textContent = METHOD_HELP[m];
+  $('profile-options').hidden = !profile;
+  $('assign-options').hidden = m !== 'assign';
+  $('data-options').hidden = m === 'lines' || !S.datasets.length;
+  const data = $('fit-data'), key = JSON.stringify(S.datasets.map(d => [d.id, d.name]));
+  if (data.dataset.key !== key) {
+    const old = data.value;
+    data.dataset.key = key;
+    data.replaceChildren(...S.datasets.map(d => el('option', { value: d.id }, d.name)));
+    if (S.datasets.some(d => d.id === old)) data.value = old;
+  }
+  if (m === 'lines') return [f.ready, f.ready ? `${f.n_active} lines, ${f.n_vary} constant${f.n_vary === 1 ? '' : 's'}` : f.reason];
+  if (!S.datasets.length) return [false, 'Import a measured spectrum first.'];
+  if (!profile) return f.n_vary ? [true, `${f.n_vary} constant${f.n_vary === 1 ? '' : 's'}`] : [true, 'No constant is ticked: lines are assigned at the present constants.'];
+  const want = wantedBounds();
+  showBounds(want);
+  if (!want.length) return [false, 'Tick the constants to fit.'];
+  return want.every(([s, n]) => bounds.has(`${s}.${n}`)) ? [true, `${want.length} parameter${want.length === 1 ? '' : 's'}`] : [false, ''];
+}
+
+function showBounds(want) {
+  const keys = want.map(k => k.join('.')), body = $('bounds').tBodies[0];
+  for (const [k, r] of boundRows) if (!keys.includes(k)) { r.fields.forEach(f => f.remove()); r.nodes.forEach(n => n.remove()); boundRows.delete(k); }
+  for (const [state, name] of want) {
+    const k = `${state}.${name}`;
+    if (!boundRows.has(k)) {
+      const label = boundLabel(state, name), errors = el('td', { colSpan: 4 }), tr = el('tr', {}, el('th', { scope: 'row' }, label));
+      const made = ['lo', 'hi'].map(side => {
+        const input = textInput(`${label}, ${side === 'lo' ? 'from' : 'to'}`);
+        tr.append(el('td', {}, input));
+        return new Field(input, { errors, get: () => bounds.get(k)?.[side], send: async v => {
+          const b = bounds.get(k);
+          b[side] = v; b.edited = true;
+          if (!(b.hi > b.lo)) throw new Error('“To” must be higher than “From”.');
+          made.forEach(f => f.fail(null));
+        } });
+      });
+      const drop = el('button', { className: 'plain', title: 'Do not fit this' }, '×');
+      drop.setAttribute('aria-label', `Do not fit ${label}`);
+      drop.onclick = () => {
+        if (state === 'params') { extra.delete(name); showFit(); return; }
+        const vary = state === 'te' ? { te: false } : { [state]: S.state.vary[state].filter(n => n !== name) };
+        post('update', { vary }).catch(report);
+      };
+      tr.append(el('td', {}, drop));
+      boundRows.set(k, { fields: made, nodes: [tr, el('tr', {}, errors)] });
+    }
+    body.append(...boundRows.get(k).nodes.filter(n => n.parentNode !== body));
+    for (const f of boundRows.get(k).fields) f.sync();
+  }
+  $('bounds').hidden = !want.length;
+  const free = FITTABLE.filter(n => !extra.has(n)), add = $('add-bound');
+  if (add.dataset.key !== `${free}`) {
+    add.dataset.key = `${free}`;
+    add.replaceChildren(el('option', { value: '' }, 'choose…'), ...free.map(n => el('option', { value: n }, PARAMS[n][0])));
+  }
+  suggestBounds(want);
+}
+
+/** Bounds that nobody typed follow the present values. */
+async function suggestBounds(want) {
+  const open = want.filter(([s, n]) => !bounds.get(`${s}.${n}`)?.edited);
+  const key = JSON.stringify([open, S.state.units, S.state.model, S.state.te, S.state.constants, S.state.params]);
+  if (!open.length || key === asked) return;
+  asked = key;
+  try {
+    const r = await call('POST', 'fit/bounds', { json: { keys: open } });
+    if (key !== asked) return;
+    for (const b of r.bounds) bounds.set(`${b.state}.${b.name}`, b);
+    showFit();
+  } catch (e) { report(e); }
+}
+$('suggest').onclick = () => { bounds.clear(); asked = ''; for (const r of boundRows.values()) r.fields.forEach(f => f.revert()); showFit(); };
+$('add-bound').onchange = e => { if (e.target.value) { extra.add(e.target.value); e.target.value = ''; showFit(); } };
+$('method').onchange = () => showFit();
+$('auto').onclick = () => { $('method').value = 'assign'; showTab($('tab-fit')); if (S) showFit(); $('fit').focus(); };
+new Field($('seed'), { get: () => seed, errors: $('seed').closest('.row'), send: async v => {
+  if (!Number.isInteger(v) || v < 0 || v > 4294967295) throw new Error('Enter a whole number from 0.');
+  seed = v;
+} });
+new Field($('tolerance'), { text: true, get: () => tolerance ?? '', errors: $('assign-options'), send: async t => {
+  if (t && !(NUMBER.test(t) && Number(t) > 0)) throw new Error('Enter a number above 0, or leave it empty.');
+  tolerance = t ? Number(t) : null;
+} });
+
+const STAGES = { start: 'Starting', search: 'Searching between the bounds', polish: 'Refining the best candidates', sample: 'Measuring the errors' };
+function showJob(j) {
+  $('job').hidden = $('fit-cancel').hidden = !j;
+  if (!j) return;
+  const bar = $('job').firstElementChild, part = { search: 0, polish: 1, sample: 2 }[j.stage];
+  if (j.fraction === null || part === undefined) bar.removeAttribute('value'); else bar.value = (part + j.fraction) / 3;
+  const text = STAGES[j.stage] ?? j.stage.replace(/^r/, 'R');
+  $('job').lastElementChild.textContent = `${j.cancelled ? 'Cancelling' : text}, ${Math.round(j.seconds)} s`;
+}
+$('fit-cancel').onclick = async () => { try { showJob(await call('POST', 'fit/cancel', { json: {} })); } catch (e) { report(e); } };
+
+/** Follow a running job until it ends, and show its result. */
+async function follow(j, before) {
+  let lost = 0;
+  while (j.running) {
+    showJob(j);
+    await new Promise(done => setTimeout(done, 300));
+    try { j = await call('GET', 'fit/job'); lost = 0; }
+    catch (e) { if (e.kind === 'rejected' || ++lost > 20) throw e; }
+  }
+  if (j.cancelled) { say('Cancelled. Nothing was changed.'); return; }
+  if (j.error) { notice(j.error.message); return; }
+  if (!j.result) return;
+  fit = { kind: j.kind, fit: j.result, summary: j.summary, inputs: fitInputs(before, j.kind), units: before.state.units, accepted: false };
+  say('Finished. Accept or discard the result.');
+}
+async function startJob(method) {
+  const json = { data: $('fit-data').value || null };
+  if ($('fit-visible').checked) Object.assign(json, { lo: plot.lo, hi: plot.hi });
+  if (method === 'assign') return call('POST', 'fit/assign', { json: { ...json, tolerance } });
+  json.bounds = wantedBounds().map(([state, name]) => { const { lo, hi } = bounds.get(`${state}.${name}`); return { state, name, lo, hi }; });
+  return call('POST', 'fit/profile', { json: { ...json, seed, loss: $('loss').value } });
+}
+/** After a reload of the page, a fit may still be running. */
+async function resumeJob() {
+  try {
+    const j = await call('GET', 'fit/job');
+    if (!j.running || fitting) return;
+    $('method').value = j.kind; fitting = true; showTab($('tab-fit')); showFit();
+    await follow(j, S);
+  } catch (e) { report(e); } finally { fitting = false; showJob(null); showFit(); }
 }
 
 function fitTable(r) {
@@ -774,7 +940,7 @@ function fitTable(r) {
     const cell = (v, t) => el('td', { title: Number.isFinite(v) ? String(v) : '' }, t);
     const change = p.value - p.start;
     return el('tr', { className: weak ? 'weak' : '' },
-      el('td', {}, p.state === 'te' ? 'Te' : `${p.name} ${p.state}`, ...(weak ? [el('small', {}, weak)] : [])),
+      el('td', {}, boundLabel(p.state, p.name), ...(weak ? [el('small', {}, weak)] : [])),
       cell(p.start, num(p.start)), cell(p.value, num(p.value)), cell(p.error, ok ? num(p.error) : '–'),
       cell(change, (change > 0 ? '+' : '') + num(change)));
   })));
@@ -793,31 +959,113 @@ function weakness(p, warnings) {
 }
 
 $('fit').onclick = async () => {
+  const method = $('method').value;
   fitting = true; notice(null); showFit(); busy(1);
   try {
     await settled();
+    if (method !== 'lines') { const before = S; await follow(await startJob(method), before); return; }
     const before = S, r = await call('POST', 'fit', { json: {} });
-    fit = { ...r, inputs: fitInputs(before), units: before.state.units, accepted: false };
+    fit = { ...r, kind: 'lines', inputs: fitInputs(before, 'lines'), units: before.state.units, accepted: false };
     say(r.fit.converged ? 'Fit finished. Accept or discard the result.' : 'The fit did not converge.');
-  } catch (e) { report(e); } finally { fitting = false; busy(-1); showFit(); }
+  } catch (e) { report(e); } finally { fitting = false; busy(-1); showJob(null); showFit(); }
 };
 
-const tabs = [$('tab-assignments'), $('tab-fit')];
+const tabs = [$('tab-assignments'), $('tab-fit'), $('tab-levels')];
 function showTab(t) {
   for (const b of tabs) {
     const on = b === t;
     b.setAttribute('aria-selected', on); b.tabIndex = on ? 0 : -1;
     $(b.getAttribute('aria-controls')).hidden = !on;
   }
+  if (S) showTable();
 }
 for (const t of tabs) {
   t.onclick = () => showTab(t);
   t.onkeydown = e => {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-    const other = tabs[1 - tabs.indexOf(t)];
+    const other = tabs.at((tabs.indexOf(t) + (e.key === 'ArrowRight' ? 1 : -1)) % tabs.length);
     showTab(other); other.focus();
   };
 }
+
+// ---- tables of levels and lines -------------------------------------------------------
+
+const PAGE = 200;
+const table = { sort: {}, filter: { ground: '', excited: '', lines: '' }, shown: '', rows: [], total: 0, busy: false };
+
+/** [title, column to sort by, value of a row, numeric?]; the filter knows the columns by the same names. */
+function tableColumns(kind) {
+  const E = v => fixed(v, S.state.units === 'cm-1' ? 4 : 1);
+  if (kind === 'lines') return [['Frequency', 'nu', r => showFreq(r.freq), true], ['Upper', '', r => r.upper_label], ['Lower', '', r => r.lower_label],
+    ['Relative', 'int', r => sig(r.intensity), true], ['E lower', "E''", r => E(r.E), true]];
+  return [...S.model.qn_names.map((n, i) => [n, n, r => n === 'e/f' ? (r.qn[i] > 0 ? 'e' : 'f') : String(r.qn[i]), true]), ['Energy', 'E', r => E(r.E), true],
+    ...(kind === 'ground' || S.state.mode === 'rotational' ? [['Population', 'pop', r => `${sig(100 * r.pop)}%`, true]] : [])];
+}
+
+async function showTable(more = false) {
+  if ($('panel-levels').hidden) return;
+  const kind = $('table-kind'), rot = S.state.mode === 'rotational';
+  kind.options[1].hidden = kind.options[1].disabled = rot;
+  if (rot && kind.value === 'excited') kind.value = 'ground';
+  const k = kind.value, filter = table.filter[k], [by, down] = table.sort[k] ?? [k === 'lines' ? 'nu' : '', false];
+  const key = JSON.stringify([S.revision, k, filter, by, down]);
+  if (!more && key === table.shown || table.busy) return;
+  table.busy = true; table.shown = key;
+  let ok = true;
+  try {
+    const r = await call('GET', `table/${k}`, { query: { filter, sort: by, descending: down ? 1 : 0, limit: PAGE, offset: more ? table.rows.length : 0 } });
+    table.rows = more ? [...table.rows, ...r.rows] : r.rows;
+    table.total = r.total;
+    $('table-note').textContent = `${r.total.toLocaleString('en')} ${k === 'lines' ? 'line' : 'level'}${r.total === 1 ? '' : 's'}${table.rows.length < r.total ? `, first ${table.rows.length} shown` : ''}. `
+      + (k === 'lines' ? 'Click one to see it in the plot.' : 'Click one to list its lines.');
+    $('table-note').className = 'hint';
+    drawTable(k, by, down);
+  } catch (e) {
+    ok = e.kind === 'rejected';
+    if (ok) { $('table-note').textContent = e.message; $('table-note').className = 'error'; $('table').hidden = $('table-more').hidden = true; } else { table.shown = ''; report(e); }
+  }
+  table.busy = false;
+  if (ok) showTable();                    // in case something changed meanwhile
+}
+
+function drawTable(kind, by, down) {
+  const columns = tableColumns(kind);
+  $('table').tHead.replaceChildren(el('tr', {}, ...columns.map(([title, name, , number]) => {
+    const on = name && name === by, th = el('th', { scope: 'col', className: number ? 'num' : '' });
+    if (!name) { th.append(title); return th; }
+    const b = el('button', { title: name === title ? `Sort by ${title}` : `Sort by ${title}. Its name in a filter is ${name}` }, `${title} `, el('span', {}, on ? (down ? '▾' : '▴') : ''));
+    b.onclick = () => { table.sort[kind] = [name, on && !down]; showTable(); };
+    th.setAttribute('aria-sort', on ? (down ? 'descending' : 'ascending') : 'none');
+    th.append(b);
+    return th;
+  })));
+  $('table').tBodies[0].replaceChildren(...table.rows.map(r => {
+    const tr = el('tr', { tabIndex: 0 }, ...columns.map(([, , f, number]) => el('td', { className: number ? 'num' : '' }, f(r))));
+    const use = () => {
+      if (kind === 'lines') {
+        if (assigning) return;
+        plot.highlight = r.freq; plot.centre(r.freq); plot.draw();
+        return;
+      }
+      const mark = kind === 'ground' ? "''" : "'";
+      table.filter.lines = S.model.qn_names.map((n, i) => `${n}${mark}=${r.qn[i]}`).join(' ');
+      $('table-kind').value = 'lines'; filterField.revert(); showTable();
+    };
+    tr.onclick = use;
+    tr.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); use(); } };
+    return tr;
+  }));
+  $('table').hidden = !table.rows.length;
+  $('table-more').hidden = table.rows.length >= table.total;
+}
+const filterField = new Field($('table-filter'), { text: true, get: () => table.filter[$('table-kind').value], errors: $('panel-levels'),
+  send: async t => { table.filter[$('table-kind').value] = t; showTable(); } });
+$('table-kind').onchange = () => { filterField.revert(); showTable(); };
+$('table-more').onclick = () => showTable(true);
+$('table-save').onclick = () => {
+  const k = $('table-kind').value, [by, down] = table.sort[k] ?? ['', false];
+  download(k, { format: 'tsv', filter: table.filter[k], sort: by, descending: down ? 1 : 0 }, 'table');
+};
 
 // ---- data sets and files --------------------------------------------------------------
 
@@ -900,10 +1148,10 @@ async function openProject(file) {
 }
 
 /** Fetch an export with the token, then hand it to the browser as a download. */
-async function download(kind, query) {
+async function download(kind, query, path = 'export') {
   busy(1);
   try {
-    const r = await request('GET', `export/${kind}`, { query }), blob = await r.blob();
+    const r = await request('GET', `${path}/${kind}`, { query }), blob = await r.blob();
     const cd = r.headers.get('Content-Disposition') ?? '', utf8 = /filename\*=UTF-8''([^;]+)/i.exec(cd)?.[1];
     const name = utf8 ? decodeURIComponent(utf8) : /filename="?([^";]+)"?/i.exec(cd)?.[1];
     const a = el('a', { href: URL.createObjectURL(blob), download: name || (kind === 'project' ? 'spectrum.specnu.json' : `${kind}.txt`) });

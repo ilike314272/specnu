@@ -3,7 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define SPECNU_ABI 2
+#define SPECNU_ABI 3
 
 // Options for specnu_voigt_sum and specnu_minmax. 0 uses the faster leaf kernel as measured on an
 // i7-12700F: MASM for far (1-3% ahead), C++ for minmax (equal on long slices, ahead on short ones).
@@ -67,6 +67,32 @@ struct Block {                  // one Hermitian matrix: H[at[k]] += re[k] + i i
 };
 // dsyevd and zheevd are those of the LAPACK that scipy has loaded.
 int blocks_avx2(const Block* blocks, int64_t count, void* dsyevd, void* zheevd, int threads);
+
+// ---- transport.cpp: compiled with /arch:AVX2 ----
+// loss[i]: distance of the spectrum a[i][0..n) from b[0..n), all of unit sum. See transport.cpp.
+int sinkhorn_avx2(const double* a, int64_t m, const double* b, int64_t n, double r, int k, int iterations,
+                  double tol, double* loss, int threads);
+
+// ---- batch.cpp: compiled with /arch:AVX2 ----
+struct BatchBlock {             // H[at[k]] = sum_c re[k][c] * constant[c], and the same for im
+    int64_t n, count;
+    const int64_t* at;
+    const double* re;           // [count][constants]
+    const double* im;           // null if real
+    double degeneracy;          // 2J + 1
+    int64_t g_count;            // elements of the nuclear-spin weight operator, 0 for weight 1
+    const int64_t* g_at;
+    const double* g_re;
+    const double* g_im;         // null if real
+};
+struct BatchState { int64_t blocks, constants; const BatchBlock* block; };
+// A trial is a row: constants of both states (once if lower == upper), then origin, kt, doppler,
+// lorentz and three dipole components. out is [m][n], status one Status per trial.
+void batch_avx2(const BatchState* lower, const BatchState* upper, const Pair* pairs, int64_t n_pairs,
+                const Term* terms, const double* term_weight, int64_t n_terms, const double* trials,
+                int64_t m, int64_t stride, double strength, double cutoff, double noise, int64_t max_lines,
+                double x0, double dx, int64_t n, void* dsyevd, void* zheevd, double* out, int32_t* status,
+                int threads);
 
 // ---- leaf kernels with a MASM version (kernels.asm) and a C++ twin ----
 // far: for each k < 16, acc[k] += sum_j w[j] * u * P(u), u = 1 / ((x[k] - f[j])^2 + coef[0]),

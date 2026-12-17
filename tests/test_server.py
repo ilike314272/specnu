@@ -243,6 +243,41 @@ class Api(ServerCase):
         with self.app._server.fitting:
             assert self.c.error("POST", "/api/fit", {}, status=409)["message"]
 
+    def test_jobs(self):
+        from tests.test_spectrum_fits import measured
+        c = self.c
+        assert c.call("GET", "/api/fit/job") == {"kind": None, "running": False}
+        assert c.error("POST", "/api/fit/assign", {"tolerance": "x"})["field"] == "tolerance"
+        assert c.error("POST", "/api/fit/profile", {"bounds": []})["field"] == "bounds"
+        self.app.session.open_bytes(json.dumps(measured().to_dict()).encode())
+
+        def wait():
+            while (j := c.call("GET", "/api/fit/job"))["running"]:
+                time.sleep(.02)
+            return j
+        assert c.call("POST", "/api/fit/assign", {})["kind"] == "assign"
+        j = wait()
+        assert j["error"] is None and len(j["result"]["assignments"]) > 40 and j["summary"]
+        assert len(c.call("POST", "/api/fit/accept")["assignments"]) > 40
+        b = c.call("POST", "/api/fit/bounds", {})["bounds"]
+        assert {r["name"] for r in b} == {"A", "B", "C", "te"}
+        c.call("POST", "/api/fit/profile", {"bounds": b, "seed": 1})
+        assert c.error("POST", "/api/fit", {}, status=409)["field"] == "fit"
+        c.call("POST", "/api/fit/cancel", {})
+        j = wait()
+        assert j["cancelled"] and j["error"] and "result" not in j
+        c.call("POST", "/api/fit/profile", {"bounds": [b[0] | {"lo": 5, "hi": 4}]})
+        assert wait()["error"]["message"]
+
+    def test_tables(self):
+        t = self.c.call("GET", "/api/table/ground?filter=J%3C%3D2&limit=3")
+        assert t["total"] >= 3 and len(t["rows"]) == 3 and "revision" in t
+        assert self.c.call("GET", "/api/table/lines?sort=int&descending=1")["rows"][0]["intensity"] == 1
+        assert self.c.error("GET", "/api/table/ground?filter=zz%3D1")["field"] == "filter"
+        self.c.error("GET", "/api/table/other", status=404)
+        r, body = self.c.raw("GET", "/api/table/ground?format=tsv")
+        assert r.status == 200 and body.startswith(b"label\tE\tpop\n")
+
     def test_close_cancels_a_fit(self):
         seen, started = [], threading.Event()
 

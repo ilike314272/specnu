@@ -126,7 +126,7 @@ th { font-weight: 500; color: var(--muted); text-align: left; font-size: 12px; }
 .tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 4px 4px 0 0; background: transparent; height: 31px; color: var(--muted); }
 .tabs button[aria-selected=true] { border-color: var(--primary); color: var(--ink); font-weight: 600; }
 [role=tabpanel] { flex: 1; min-height: 0; overflow: auto; }
-[role=tabpanel] > .hint, #panel-fit { padding: 10px 12px; }
+#panel-assignments > .hint, #panel-fit { padding: 10px 12px; }
 .scroll { overflow-x: auto; }
 #assignments { font-size: 12px; }
 #assignments thead th { position: sticky; top: 0; background: var(--surface); z-index: 1; border-bottom: 1px solid var(--line); padding: 4px 5px; }
@@ -139,8 +139,28 @@ th { font-weight: 500; color: var(--muted); text-align: left; font-size: 12px; }
 #assignments input[type=text]:hover, #assignments input[type=text]:focus { border-color: var(--control); }
 #assignments .error { white-space: normal; text-align: left; max-width: 150px; }
 #assignments td button { height: 22px; padding: 0 4px; }
-#clear { margin: 10px 12px; }
+.under { padding: 10px 12px; }
 #assignments tr.off { color: var(--muted); }
+#panel-fit > * + *, #profile-options > * + * { margin-top: 10px; }
+#method { max-width: 300px; }
+#bounds { max-width: 460px; }
+#bounds th, #bounds td { padding: 1px 6px 1px 0; }
+#bounds tbody th { color: var(--ink); font-size: 13px; white-space: nowrap; }
+#bounds input { width: 100%; }
+#seed, #tolerance { width: 90px; }
+#fit-data { max-width: 190px; }
+#job { display: flex; align-items: center; gap: 10px; color: var(--muted); }
+#job progress { width: 150px; accent-color: var(--primary); }
+.tools { padding: 10px 12px 6px; flex-wrap: nowrap; }
+.tools .grow, .tools .grow input { flex: 1; min-width: 0; width: 100%; }
+#table-note { padding: 0 12px 6px; }
+#table-more { margin: 10px 12px; }
+#table { font-size: 12px; }
+#table th { position: sticky; top: 0; background: var(--surface); border-bottom: 1px solid var(--line); padding: 4px 6px; white-space: nowrap; }
+#table th button { height: 22px; font-size: 12px; padding: 0 3px; border-color: transparent; background: transparent; }
+#table th button:hover { background: var(--hover); }
+#table td { padding: 2px 9px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+#table tbody tr:hover { background: var(--hover); }
 #assignments tr.sel { background: var(--select); }
 
 #fit-result > * { margin-top: 10px; }

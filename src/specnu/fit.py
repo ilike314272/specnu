@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .core.blas import one_thread
+from .core.tracking import follow
 from .session import MAX_JMAX, STATES, InputError
 
 MAX_ITERATIONS = 100
@@ -71,6 +72,8 @@ class FitResult:
     converged: bool
     message: str
     warnings: list[str] = field(default_factory=list)
+    #: id -> new quantum numbers {"lower": [...], "upper": [...]}, where levels crossed
+    relabel: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         def table(a):
@@ -80,7 +83,7 @@ class FitResult:
                 "chisq": self.chisq, "rms": self.rms, "sigma": self.sigma,
                 "n_lines": self.n_lines, "n_params": self.n_params,
                 "converged": self.converged, "message": self.message,
-                "warnings": list(self.warnings)}
+                "warnings": list(self.warnings), "relabel": dict(self.relabel)}
 
     def summary(self) -> str:
         """Plain ASCII report. Errors have two significant digits, values match them."""
@@ -136,10 +139,14 @@ def _real(value, what):
 class _Problem:
     """Validated input, and calculated frequencies with their derivatives."""
 
-    def __init__(self, model, mode, te, constants, vary, assignments):
+    def __init__(self, model, mode, te, constants, vary, assignments, tracking):
         if mode not in ("electronic", "rotational"):
             raise InputError("Mode must be electronic or rotational.", "mode")
         self.model, rot = model, mode == "rotational"
+        if tracking not in ("auto", "overlap", "label"):
+            raise InputError("Tracking must be auto, overlap or label.", "tracking")
+        self.tracking = tracking == "overlap" or (
+            tracking == "auto" and not getattr(model, "exact_labels", False))
         names = [c.name for c in model.constants]
 
         self.vary = list(dict.fromkeys((str(s), str(n)) for s, n in vary))
@@ -199,6 +206,9 @@ class _Problem:
                     raise InputError(f"There is no level {model.format_qn(q)}.", "fit")
             self.index.append(np.array([where[tuple(q)] for q in qn.tolist()]))
 
+        #: Levels that `index` refers to, and what every step so far has left of their identity.
+        self.reference, self.kept = dict(levels), [np.ones(n), np.ones(n)]
+
         self.start = np.array([self.te if s == "te" else
                                self.constants[s][names.index(k)] for s, k in self.vary])
         self.column = [None if s == "te" else names.index(k) for s, k in self.vary]
@@ -233,6 +243,25 @@ class _Problem:
                 self._cache[state] = (key, self.model.levels(c, self.jmax[state]))
         return self._cache[state][1]
 
+    def _where(self, state, levels, index):
+        """(indices in `levels` of the assigned levels, squared overlaps with the reference)."""
+        if not self.tracking:
+            return index, np.ones(len(index))
+        return follow(self.reference[state], levels, index)
+
+    def moved_to(self, p):
+        """Take the levels at `p` as the new reference."""
+        _, c = self._split(p)
+        levels = {s: self._levels(s, v) for s, v in c.items()}
+        for k, (state, _) in enumerate(self.sides):
+            self.index[k], share = self._where(state, levels[state], self.index[k])
+            self.kept[k] = np.minimum(self.kept[k], share)
+        self.reference = levels
+
+    def labels(self):
+        """Quantum numbers of the (lower, upper) level of every line at the reference."""
+        return [self.reference[s].qn[i].tolist() for (s, _), i in zip(self.sides, self.index)]
+
     def _split(self, p):
         te, c = self.te, {s: v.copy() for s, v in self.constants.items()}
         for (state, _), k, v in zip(self.vary, self.column, p):
@@ -247,8 +276,10 @@ class _Problem:
         te, c = self._split(p)
         try:
             with np.errstate(all="ignore"):
-                calc = te + sum(sign * self._levels(s, c[s]).energy[i]
-                                for (s, sign), i in zip(self.sides, self.index))
+                calc = te
+                for (s, sign), i in zip(self.sides, self.index):
+                    levels = self._levels(s, c[s])
+                    calc = calc + sign * levels.energy[self._where(s, levels, i)[0]]
         except (ValueError, ArithmeticError, np.linalg.LinAlgError):
             return None
         return self.observed - calc if np.isfinite(calc).all() else None
@@ -259,7 +290,8 @@ class _Problem:
         out = np.zeros((len(self.observed), len(self.vary)))
         for (state, sign), i in zip(self.sides, self.index):
             if any(s == state for s, _ in self.vary):
-                d = sign * self.model.derivatives(self._levels(state, c[state]), i)
+                levels = self._levels(state, c[state])
+                d = sign * self.model.derivatives(levels, self._where(state, levels, i)[0])
                 for j, (s, _) in enumerate(self.vary):
                     if s == state:
                         out[:, j] += d[:, self.column[j]]
@@ -289,7 +321,7 @@ class _Linear:
 
 
 @one_thread()
-def fit_lines(model, *, mode, te, constants, vary, assignments, progress=None,
+def fit_lines(model, *, mode, te, constants, vary, assignments, tracking="auto", progress=None,
               cancel=None) -> FitResult:
     """Fit the constants in `vary` to the assigned lines. The arguments are not modified.
 
@@ -297,6 +329,10 @@ def fit_lines(model, *, mode, te, constants, vary, assignments, progress=None,
     `id`, `lower`, `upper`, `observed` and an optional `weight`, which multiplies the squared
     residual. Every assignment passed is used; a blend assigned to several transitions counts
     once per transition unless its weights are lowered.
+
+    `tracking` says what keeps a line with its levels while the constants change: "label", their
+    quantum numbers; "overlap", their eigenvectors; "auto", the overlap unless the model says
+    that its labels are exact. `FitResult.relabel` has the lines whose labels changed.
 
     ``progress(iteration, chisq)`` is called with the start (0) and after each improvement.
     `cancel` is a ``threading.Event`` or a callable returning True; it is checked before each
@@ -310,7 +346,8 @@ def fit_lines(model, *, mode, te, constants, vary, assignments, progress=None,
             raise FitCancelled
 
     check()
-    prob = _Problem(model, mode, te, constants, vary, assignments)
+    prob = _Problem(model, mode, te, constants, vary, assignments, tracking)
+    before = prob.labels()
     p = prob.start.copy()
     raw = prob.residuals(p)
     if raw is None:
@@ -342,12 +379,25 @@ def fit_lines(model, *, mode, te, constants, vary, assignments, progress=None,
             break                                                   # no downhill step left
         new = float(r_t @ r_t)
         flat = flat + 1 if damping <= 1e-4 and chisq - new <= _FLAT * chisq else 0
+        prob.moved_to(trial)
         p, raw, r, chisq = trial, raw_t, r_t, new
         damping = damping / 10 if damping > 1e-4 else 0.0
         iteration += 1
         if progress:
             progress(iteration, chisq)
-    return _result(prob, p, raw, chisq, lin, iteration, converged)
+    out = _result(prob, p, raw, chisq, lin, iteration, converged)
+    after = prob.labels()
+    for k, aid in enumerate(prob.ids):
+        if any(a[k] != b[k] for a, b in zip(before, after)):
+            out.relabel[aid] = {"lower": after[0][k], "upper": after[1][k]}
+    lost = int((np.minimum(*prob.kept) < 0.5).sum())
+    if out.relabel:
+        out.warnings.append(f"{len(out.relabel)} assigned line{'s' * (len(out.relabel) > 1)} got new "
+                            "quantum numbers, because levels crossed while the constants changed.")
+    if lost:
+        out.warnings.append(f"{lost} assigned line{'s' * (lost > 1)} could not be followed "
+                            "safely: the states changed too much in one step. Check the residuals.")
+    return out
 
 
 def _result(prob, p, raw, chisq, lin, iteration, converged):

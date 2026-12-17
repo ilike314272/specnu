@@ -112,8 +112,18 @@ it from the address bar, keeps it in `sessionStorage`, and sends it as `X-Specnu
 | POST `/api/assignments/remove` | `{ids: [...]}` | state document |
 | POST `/api/fit` | `{}` | `{"fit": FitResult.to_dict(), "summary": str}` |
 | POST `/api/fit/accept` | | state document |
+| POST `/api/fit/bounds` | `{keys?: [[state, name], ...]}` | `{"bounds": [{state, name, lo, hi}]}` |
+| POST `/api/fit/profile` | `{bounds: [{state, name, lo, hi}], seed?, loss?, lo?, hi?, data?}` | job document |
+| POST `/api/fit/assign` | `{tolerance?, lo?, hi?, data?}` | job document |
+| GET `/api/fit/job` | | job document of the newest job |
+| POST `/api/fit/cancel` | `{}` | job document |
+| GET `/api/table/<kind>` | `ground`, `excited` or `lines`; `filter, sort, descending=1, offset, limit, format=tsv` | `{total, columns, rows, offset, revision}`, or a file |
 | POST `/api/open` | query `name`; body = project, `.svw` or `.asn` file bytes | state document with `notes`, a list of texts |
 | GET `/api/export/<kind>` | `spectrum` (`lo, hi, points`), `lines`, `assignments`, `project` | file download |
+
+Job document: `{kind, running, stage, fraction, loss, seconds, cancelled, error}`, and `result` and
+`summary` when it succeeded. `kind` is `profile`, `assign` or null. One fit of any kind runs at a time,
+others get 409. `fit/accept` takes the newest result of any kind.
 
 State document:
 
@@ -123,8 +133,9 @@ State document:
    "te": 22500.0, "constants": {"ground": {"A": 5.6}, "excited": {"A": 5.6}},
    "vary": {"ground": [], "excited": [], "te": true},
    "params": {"temperature": 10.0, "jmax": 15, "doppler": 0.01, "lorentz": 0.005,
-              "cutoff": 0.0001, "mu_a": 0.0, "mu_b": 1.0, "mu_c": 0.0}},
- "model": {"name": "", "title": "", "qn_names": ["J","Ka","Kc"],
+              "cutoff": 0.0001, "mu_a": 0.0, "mu_b": 1.0, "mu_c": 0.0,
+              "spin_1": 1.0, "spin_2": 1.0, "spin_3": 1.0, "spin_4": 1.0}},
+ "model": {"name": "", "title": "", "qn_names": ["J","Ka","Kc"], "spin_classes": [],
            "constants": [{"name": "A", "help": "", "kind": "energy"}]},
  "models": [{"name": "", "title": ""}],
  "param_limits": {"temperature": [0.001, 100000.0]},
