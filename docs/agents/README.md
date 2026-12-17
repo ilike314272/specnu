@@ -5,10 +5,12 @@ rotationally resolved molecular spectra. These documents plan its replacement: a
 cross-platform Python library, `specnu`, that you import and run to open a local
 web UI, in the style of Jupyter or Gradio.
 
-**Status (2026-12-16):** `python -m specnu` simulates, loads data, assigns, fits and saves, with two
-models: asymmetric top and doublet with spin-rotation. Slow results are cached in SQLite
-(`cache.py`). Not yet: reading `.svw`/`.asn` files, and the other models. User documentation is in
-[../guide.md](../guide.md). Where a plan in 01-06 differs from the code, the code and
+**Status (2026-12-16):** `python -m specnu` simulates, loads data, assigns, fits and saves, with five
+models: asymmetric top, three doublet models and linear doublets. It opens `.svw` and `.asn` files of
+these models (`legacy.py`). Slow results are cached in SQLite (`cache.py`). Levels, line list and
+line profile have compiled versions, optimized for Intel Alder Lake CPUs
+([../benchmarks.md](../benchmarks.md)). Not yet: the Methoxy, multistate, singlet and triplet models.
+SOCJT is left out on purpose. User documentation is in [../guide.md](../guide.md). Where a plan in 01-06 differs from the code, the code and
 [07-contracts.md](07-contracts.md) win.
 
 ```python
@@ -31,6 +33,7 @@ sn.launch(s)          # opens http://127.0.0.1:<port> in the browser
 | [05-code-errors.md](05-code-errors.md) | agents, user | Defects in the old code and what the port must do instead |
 | [06-tasks.md](06-tasks.md) | agents | Ordered work items with acceptance tests |
 | [07-contracts.md](07-contracts.md) | agents | The interfaces as built: native, data, fit, HTTP, JSON |
+| [08-reference-models.md](08-reference-models.md) | agents, user | Which reference models and old files are right, and how they are converted |
 
 If you only read one, read the blueprint.
 
@@ -45,5 +48,5 @@ If you only read one, read the blueprint.
   - **Read**: confirmed in the source by the coordinating agent.
   - **Audit**: reported by an audit agent with a line reference, not rechecked.
     Reread the cited lines before relying on it.
-- Nothing was built or run from the old app. Crash and hang claims come from reading
+- Nothing was built or run from the old app itself. Some model sources were compiled on their own (08). Crash and hang claims come from reading
   the code, not from observing it.

@@ -23,6 +23,12 @@ tags are defined in the [README](README.md). Severity reflects the effect on the
 | N13 major | Doc:2512-2560 | Always 10 + 10 iterations, no convergence check | Read | Report `converged` |
 | N14 major | Doc:4861 | Microwave `.asn` prints excited constants under ground names | Read | Write by name |
 | N16 major | AsyRotB_Vadim.cpp, `Hamilt` (in `if (fabs(K)<N)`) | The element <N-1, K=-N+2\| H \|N, K=-N> is never set although its mirror at K = +N is. Positions are wrong by up to 0.01 GHz when Ebb - Ecc = -1.57 GHz. The matching Eab element is skipped too | Tested: the old formulas reproduce all 93 lines of the t-butoxy file to 5e-6 GHz, and adding the element gives the exact case (a) energies | Done in `models/spin_rotation.py` |
+| N17 critical | AsySRcomplex2stsMulti | Off-diagonal spin-rotation constants (ab, bc, ac) act wrongly: energies change when the axes are renamed, by up to 5e-2 for eps = 0.1 | Tested: compiled and compared | Done in `models/doublet.py` |
+| N18 major | C1 symmetry (2001) | Has the missing element of N16 as well. Levels move by up to 0.15 GHz without eab and 1.9 GHz with it | Tested on the saved files | Done in `models/doublet.py` |
+| N19 critical | AsymsrABC.cpp | Adds the imaginary ebc and eac couplings as if they were real | Tested | Done in `models/doublet.py` |
+| N20 critical | diat2.cpp, Linear Doublet | gamma has the wrong sign at J = Lambda - 1/2; Lambda doubling tests `jj+p>0?1:0`, where `jj+(p>0?1:0)` must be meant, and has a wrong sign off the diagonal | Tested: compiled and compared | Done in `models/linear.py` |
+| N21 major | Linear `model.c` (Vadim) | Wrong sign of gamma | Tested | Done in `models/linear.py` |
+| N22 minor | Sandhya Watson | The source defines constant 12 as a0 + a/2, the saved files use a0 + a | Tested: stored energies | `legacy.py` tries both |
 | N15 minor | LinHF.cpp, Linear.cpp:305 | Stray `;` after an `if`; division by zero at low J | Audit | Fix if these models are ported |
 
 ## Hangs and crashes

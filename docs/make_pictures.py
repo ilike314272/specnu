@@ -210,6 +210,14 @@ def main():
         page.range(22502, 22516)
         page.shot("6-spin-rotation")
 
+    s = specnu.Session("linear-doublet")
+    s.update({"te": 15000.0, "params": {"temperature": 60, "jmax": 25, "mu_a": 0.0, "mu_b": 1.0,
+                                        "doppler": 0.02, "lorentz": 0.01},
+              "constants": {"ground": {"Lambda": 1, "B": 0.5, "Aso": 25.0, "p": 0.01},
+                            "excited": {"Lambda": 0, "B": 0.53, "gamma": 0.02, "Aso": 0.0}}})
+    with specnu.launch(s, open_browser=False, block=False) as app, browser(app.url) as page:
+        page.shot("7-linear")
+
 
 GUTTER, RIGHT = 58, 12           # margins in web/plot.js
 

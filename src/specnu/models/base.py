@@ -14,6 +14,10 @@ class Constant:
     name: str
     default: float              # cm-1
     help: str = ""
+    excited: float | None = None    # default for the excited state, if different
+    kind: str = "energy"        # "energy" follows the units; "number" and "count" (an integer
+    lo: float = -1e30           # from lo to hi) do not, and cannot be fitted
+    hi: float = 1e30
 
 
 class Model(Protocol):
@@ -35,6 +39,13 @@ class Model(Protocol):
     def derivatives(self, levels: Levels, index: np.ndarray) -> np.ndarray:
         """dE/dC for the given levels, shape (len(index), n_constants)."""
 
+    # Optional: operators(lower, b_lo, upper, b_up, dipole) -> [(weight, matrix, row, column,
+    # group)], the dipole operator between the bases of two blocks as real CSR matrices
+    # (core.blocks.real_csr) at a position. Groups add as intensities, terms in a group as
+    # amplitudes: core.blocks.strengths(...) turns it into strengths(). The native line list
+    # needs it and is much faster than strengths().
+    # Optional: dipole(mu, ground, excited) -> tuple handed to strengths() instead of `mu`, for
+    # models whose constants include further dipole components.
     # Optional: jmax_for(qn) -> int, the smallest jmax containing these levels. Needed only
     # if the model has no quantum number called "J" that jmax limits directly.
 

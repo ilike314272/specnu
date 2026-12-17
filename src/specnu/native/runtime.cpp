@@ -134,7 +134,7 @@ void start_workers(int count) {
     while (worker_count < count) {
         HMODULE self;
         if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)&worker_main, &self)) break;
-        HANDLE h = CreateThread(nullptr, 256 * 1024, worker_main, (void*)(intptr_t)worker_count.load(),
+        HANDLE h = CreateThread(nullptr, 2 << 20, worker_main, (void*)(intptr_t)worker_count.load(),
                                 STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
         if (!h) {
             FreeLibrary(self);
@@ -227,6 +227,30 @@ EXPORT int specnu_minmax(const double* y, int64_t n, int64_t bins, double* lo, d
     if (n < 1 || bins < 1) return BAD_ARGUMENT;
     minmax_avx2(y, n, bins, lo, hi, threads, options);
     return OK;
+}
+
+EXPORT int specnu_lines(const Vectors* lower, const Vectors* upper, const Pair* pairs, int64_t n_pairs,
+                        const Term* terms, double origin, double kt, double cutoff, double noise,
+                        int64_t max_lines, int threads, int options, Lines** out, int64_t* count,
+                        double* best) {
+    *out = nullptr;
+    if (!cpu_ok()) return NO_AVX2;
+    if (n_pairs < 0 || !(kt > 0) || !(cutoff >= 0)) return BAD_ARGUMENT;
+    return lines_avx2(lower, upper, pairs, n_pairs, terms, origin, kt, cutoff, noise, max_lines,
+                      threads ? threads : p_core_threads(), options, out, count, best);
+}
+
+EXPORT void specnu_lines_copy(const Lines* r, double* freq, double* intensity, int32_t* pair,
+                              int32_t* lower, int32_t* upper) {
+    lines_copy(r, freq, intensity, pair, lower, upper);
+}
+
+EXPORT void specnu_lines_free(Lines* r) { lines_free(r); }
+
+EXPORT int specnu_blocks(const Block* blocks, int64_t count, void* dsyevd, void* zheevd, int threads) {
+    if (!cpu_ok()) return NO_AVX2;
+    if (count < 0 || !dsyevd || !zheevd) return BAD_ARGUMENT;
+    return blocks_avx2(blocks, count, dsyevd, zheevd, threads ? threads : p_core_threads());
 }
 
 // Stops the pool; a later call starts it again. Never call this from DllMain.

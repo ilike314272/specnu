@@ -116,6 +116,26 @@ Choose **Doublet with spin-rotation** under **Model**. Most lines split in two, 
 two models share are kept when you switch. Assignments are removed, because the levels have
 different names; Undo brings them back.
 
+For a radical without a plane of symmetry choose **Doublet, no symmetry**, for two electronic states
+close together **Two coupled doublet states**, and for a linear one **Linear molecule, doublet
+states**. [Models](models.md) explains their constants. Constants without a tick box, such as
+`Lambda` or the number of states, choose what is calculated and cannot be fitted.
+
+![A 2-Pi to 2-Sigma band of a linear radical](pictures/7-linear.png)
+
+### Open an old SpecView file
+
+Click **Open…** and choose a `.svw` or `.asn` file, drop it on the page, or run
+`python -m specnu old.svw`. specnu converts the constants, widths, settings and assignments. It then
+calculates every assigned level again and compares it with the energy in the file.
+
+A message tells you what to look at: lines that were not found, values that were changed, and
+differences between the two programs. Some old SpecView models contain mistakes, so a difference does
+not mean that specnu is wrong. The measured spectrum is not inside these files. Load it again with
+**Import data…**.
+
+Saving makes a new `.json` project. Your old file is never changed.
+
 ### Simulate a microwave spectrum
 
 Set **Mode** to **Rotational**. Lines then run between levels of the ground state, and Te and the
@@ -182,7 +202,13 @@ of Ka.
 **The fit makes it worse.** Look for one wrong assignment: the row with the largest Obs − calc.
 Undo, untick it, and fit again.
 
-**My file is refused.** The message says why. Commas are refused when they could be either decimal
+**My old SpecView file is refused.** specnu does not have every old model. See the
+[list](models.md#old-specview-models).
+
+**My data file is refused.** The message says why. Commas are refused when they could be either decimal
 signs or separators; export the file with decimal points instead.
+
+**It is slow.** Build the compiled part once with `python -m specnu.native.build`, and do not set J max
+higher than the warning asks for. `python -m specnu.bench` shows what your computer can do.
 
 **"No module named specnu".** Run `pip install -e .` in the specnu folder first.

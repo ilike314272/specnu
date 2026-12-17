@@ -153,7 +153,8 @@ def state_document(session: Session) -> dict:
             "state": state,
             "model": {"name": model.name, "title": model.title,
                       "qn_names": list(model.qn_names),
-                      "constants": [{"name": c.name, "help": c.help} for c in model.constants]},
+                      "constants": [{"name": c.name, "help": c.help, "kind": c.kind}
+                                    for c in model.constants]},
             "models": [{"name": k, "title": get_model(k).title} for k in list_models()],
             "param_limits": {k: [v[1], v[2]] for k, v in PARAMETERS.items()},
             "datasets": [{"id": d.id, "name": d.name, "n": len(d.x),
@@ -438,10 +439,9 @@ def _accept(q):
 
 
 def _open(q):
-    doc = _parse(q.body, "This is not a specnu project file.", "file")
-    with _malformed("The project file is damaged.", "file"):
-        q.session.restore(doc)
-    return _state(q)
+    with _malformed("The file is damaged.", "file"):
+        q.session.open_bytes(q.body, q.query.get("name", ""))
+    return _state(q) | {"notes": q.session.notes}
 
 
 def _export(q):

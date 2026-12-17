@@ -8,7 +8,7 @@ constant called "1/4(Eab+Eba)" in the old SpecView model.
 
 Each J contains N = J + 1/2 and N = J - 1/2, which spin-rotation mixes. Within one N the
 coupling only shifts the rotational constants, B_i -> B_i + g eps_ii, with g = <N.S>/N(N+1).
-Between the two it has the elements in :func:`_hamiltonian` (Raynes 1964, worked out for
+Between the two it has the elements in :func:`_elements` (Raynes 1964, worked out for
 I^r). The parity of Kc is always conserved and that of Ka as well when eab = 0, so every
 label follows from symmetry, from which N dominates and from the energy order within one N.
 
@@ -21,44 +21,48 @@ import math
 from functools import lru_cache
 
 import numpy as np
+import scipy.sparse as sp
 
 from ..core.blas import one_thread
+from ..core.blocks import real_csr, solve_blocks, strengths
 from ..core.types import Levels
-from .asymmetric_top import _SQ2, AsymmetricTop, _cg, _diag, _off, _pool
+from .asymmetric_top import _SQ2, AsymmetricTop, _cg_matrix, _diag, _off
 from .base import Constant
 
 _ROT = len(AsymmetricTop.constants)
 EAA, EBB, ECC, EAB = range(_ROT, _ROT + 4)
 
 
-def _hamiltonian(N, c):
-    """H of J = N - 1/2 for signed K: rows -N..N of N, then -(N-1)..N-1 of N - 1."""
-    size = 4 * N
-    H = np.zeros((size, size))
+def _elements(N, c):
+    """H of J = N - 1/2 for signed K, lower triangle: (rows, columns, values). Basis: K = -N..N of
+    N, then K = -(N-1)..N-1 of N - 1. Which elements there are depends on N only."""
     start = {N: N, N - 1: 3 * N}                            # position of K = 0
+    out = []
     for n, g in ((N, -0.5 / N), (N - 1, 0.5 / N)):
         eff = np.array(c[:_ROT], float)
         eff[:3] += g * np.asarray(c[EAA:EAB])
         K = np.arange(-n, n + 1)
         i = start[n] + K
-        H[i, i] = _diag(n, (K * K).astype(float), eff)
+        out.append((i, i, _diag(n, (K * K).astype(float), eff)))
         k = K[:-1]
-        H[i[1:], i[:-1]] = g * c[EAB] * (k + 0.5) * np.sqrt((n - k) * (n + k + 1.0))
-        H[i[2:], i[:-2]] = _off(n, K[:-2].astype(float), eff)
+        out.append((i[1:], i[:-1], g * c[EAB] * (k + 0.5) * np.sqrt((n - k) * (n + k + 1.0))))
+        out.append((i[2:], i[:-2], _off(n, K[:-2].astype(float), eff)))
 
-    # <N-1, K| H |N, K'>. These sit below the diagonal, so only that half is filled.
+    # <N-1, K| H |N, K'>
     a, o = start[N - 1], start[N]
     bc, K = 0.5 * (c[EBB] - c[ECC]), np.arange(-(N - 1), N)
     f = -0.25 / N
-    H[a + K, o + K] = 2 * f * K * np.sqrt(N * N - K * K) * (c[EAA] - 0.5 * (c[EBB] + c[ECC]))
+    out.append((a + K, o + K,
+                2 * f * K * np.sqrt(N * N - K * K) * (c[EAA] - 0.5 * (c[EBB] + c[ECC]))))
     for s in (1, -1):                                       # K' = K + s, K' = K + 2s
         k = s * K
-        H[a + K, o + K + s] = f * c[EAB] * (N - 2 * k - 1) * np.sqrt((N + k + 1.0) * (N + k))
+        out.append((a + K, o + K + s,
+                    f * c[EAB] * (N - 2 * k - 1) * np.sqrt((N + k + 1.0) * (N + k))))
         ok = np.abs(K + 2 * s) <= N
         k = k[ok]
-        H[a + K[ok], o + K[ok] + 2 * s] = -s * f * bc * np.sqrt(
-            (N + k + 2.0) * (N + k + 1) * (N + k) * (N - k - 1))
-    return H + np.tril(H, -1).T
+        out.append((a + K[ok], o + K[ok] + 2 * s, -s * f * bc * np.sqrt(
+            (N + k + 2.0) * (N + k + 1) * (N + k) * (N - k - 1))))
+    return tuple(np.concatenate(x) for x in zip(*out))
 
 
 class _Basis:
@@ -74,45 +78,50 @@ class _Basis:
         zero = np.where(self.N == N, N, 3 * N)
         self.size, self.pos, self.neg = 4 * N, zero + self.K, zero - self.K
         self.w = np.where(self.K == 0, 0.5, _SQ2)           # K = 0 is counted twice
-        self.ws = self.w * np.where(plus, 1.0, -1.0)
-
-    def project(self, H):
-        H = H[:, self.pos] * self.w + H[:, self.neg] * self.ws
-        return H[self.pos] * self.w[:, None] + H[self.neg] * self.ws[:, None]
-
-    def expand(self, v):
-        """Wang coefficients to signed K."""
-        out = np.zeros((self.size, v.shape[1]))
-        out[self.pos] = v * self.w[:, None]
-        out[self.neg] += v * self.ws[:, None]
-        return out
+        self.qn = np.column_stack([self.N, self.K, self.Kc,
+                                   np.full(len(self.K), 2 * N - 1)]).astype(np.int32)
+        n = len(self.K)
+        one = np.arange(n)
+        #: Wang functions as columns in terms of signed K
+        self.U = sp.csr_matrix((np.concatenate([self.w, self.w * np.where(plus, 1.0, -1.0)]),
+                                (np.concatenate([self.pos, self.neg]), np.tile(one, 2))),
+                               (self.size, n))
+        # Every signed |K> belongs to at most one function here, so elements move one by one:
+        # H_wang.flat[at] += factor * values[use].
+        row, col, _ = _elements(N, np.zeros(_ROT + 4))
+        place, amount = np.full(self.size, -1), np.zeros(self.size)
+        coo = self.U.tocoo()
+        place[coo.row] = coo.col
+        np.add.at(amount, coo.row, coo.data)
+        i, j = place[row], place[col]
+        self.use = np.flatnonzero((i >= 0) & (j >= 0))
+        i, j, row, col = (x[self.use] for x in (i, j, row, col))
+        self.at = np.maximum(i, j) * n + np.minimum(i, j)
+        self.factor = amount[row] * amount[col] * np.where((i == j) & (row != col), 2.0, 1.0)
+        #: projectors on N = J + 1/2 and on odd K, to tell the eigenvectors apart
+        self.diagonal = one * (n + 1)
+        self.kinds = np.array([self.N == N, self.K % 2 == 1], float)
 
 
 _basis = lru_cache(1024)(_Basis)
 
 
-def _solve_block(N, kc_parity, c):
-    """(qn, energy, vectors) of one block, ordered by descending N, then ascending Ka."""
-    b = _basis(N, kc_parity)
-    H = b.project(_hamiltonian(N, c))
-    n = len(b.K)
-    energy, vec = np.empty(n), np.zeros((n, n))
-    sets = [np.arange(n)] if c[EAB] else [np.flatnonzero(b.K % 2 == p) for p in (0, 1)]
-    for rows in sets:
-        if not len(rows):
-            continue
-        w, v = np.linalg.eigh(H[np.ix_(rows, rows)])
-        high = b.N[rows] == N
-        order = np.argsort(-(v[high] ** 2).sum(0), kind="stable")
-        of = np.empty(len(rows), int)                       # which eigenvector each label gets
-        of[high] = np.sort(order[:high.sum()])              # basis rows ascend in Ka
-        of[~high] = np.sort(order[high.sum():])
-        v = v[:, of]
-        v *= np.where(v[np.abs(v).argmax(0), np.arange(len(rows))] < 0, -1.0, 1.0)
-        energy[rows] = w[of]
-        vec[np.ix_(rows, rows)] = v
-    qn = np.column_stack([b.N, b.K, b.Kc, np.full(n, 2 * N - 1)]).astype(np.int32)
-    return qn, energy, vec
+def _label(b, split, energy, v, kinds):
+    """(qn, energy, vectors) of one block, ordered by descending N, then ascending Ka. `split`:
+    even and odd K do not mix."""
+    n, of = len(b.K), np.empty(len(b.K), int)               # which eigenvector each label gets
+    high, odd = kinds
+    for p in (0, 1) if split else (None,):
+        rows = np.arange(n) if p is None else np.flatnonzero(b.K % 2 == p)
+        cols = np.arange(n) if p is None else np.flatnonzero((odd > 0.5) == p)
+        cols = cols[np.argsort(energy[cols], kind="stable")]
+        up = b.N[rows] == b.N.max()
+        order = np.argsort(-high[cols], kind="stable")
+        of[rows[up]] = cols[np.sort(order[:up.sum()])]      # basis rows ascend in Ka
+        of[rows[~up]] = cols[np.sort(order[up.sum():])]
+    v = v[:, of]
+    v *= np.where(v[np.abs(v).argmax(0), np.arange(n)] < 0, -1.0, 1.0)
+    return energy[of], v
 
 
 def _sixj_half(N, J2, N2, K2):
@@ -142,6 +151,26 @@ def _recoupling(N, J2, N2, K2):
     return (-1) ** N2 * math.sqrt((J2 + 1) * (K2 + 1)) * _sixj_half(N, J2, N2, K2)
 
 
+@lru_cache(8192)
+def _dipole(b_lo, b_up):
+    """(a, b, c) components between two blocks; None where symmetry forbids them."""
+    Nl, Nu = b_lo // 2 + 1, b_up // 2 + 1
+    parts = {q: [[None, None], [None, None]] for q in (-1, 0, 1)}
+    for i, n in enumerate((Nl, Nl - 1)):
+        for k, n2 in enumerate((Nu, Nu - 1)):
+            f = 0.0
+            if abs(n - n2) <= 1 and n + n2:
+                f = math.sqrt(2 * n + 1) * _recoupling(n, 2 * Nl - 1, n2, 2 * Nu - 1)
+            for q in parts:
+                parts[q][i][k] = f * _cg_matrix(n, q, n2) if f else \
+                    sp.csr_matrix((2 * n + 1, 2 * n2 + 1))
+    L, R = _basis(Nl, b_lo % 2).U.T, _basis(Nu, b_up % 2).U
+    z, m, p = (L @ sp.bmat(parts[q], "csr") @ R for q in (0, -1, 1))
+    if b_lo % 2 == b_up % 2:
+        return None, None, real_csr(_SQ2 * (m + p))
+    return real_csr(z), real_csr(_SQ2 * (m - p)), None
+
+
 class SpinRotation:
     name = "spin-rotation"
     title = "Doublet with spin-rotation"
@@ -156,13 +185,19 @@ class SpinRotation:
     @one_thread()
     def levels(self, constants, jmax):
         c = np.asarray(constants, float)
-        jobs = [(N, p) for N in range(1, int(jmax) + 2) for p in (0, 1)]
-        solve = map if jmax < 8 else _pool.map
-        parts = list(solve(lambda q: _solve_block(*q, c), jobs))
-        qn = np.concatenate([p[0] for p in parts])
-        offset = np.cumsum([0] + [len(p[1]) for p in parts], dtype=np.int64)
-        return Levels(0.5 * qn[:, 3], qn, np.concatenate([p[1] for p in parts]), offset,
-                      tuple(p[2] for p in parts))
+        blocks, jobs = [], []
+        for N in range(1, int(jmax) + 2):
+            values = _elements(N, c)[2]
+            for parity in (0, 1):
+                b = _basis(N, parity)
+                blocks.append(b)
+                jobs.append((len(b.K), b.at, b.factor * values[b.use], b.diagonal, b.kinds))
+        split = not c[EAB]
+        parts = [_label(b, split, *r) for b, r in zip(blocks, solve_blocks(jobs))]
+        offset = np.cumsum([0] + [len(b.K) for b in blocks], dtype=np.int64)
+        qn = np.concatenate([b.qn for b in blocks])
+        return Levels(0.5 * qn[:, 3], qn, np.concatenate([p[0] for p in parts]), offset,
+                      tuple(p[1] for p in parts))
 
     def jmax_for(self, qn):
         """Smallest `jmax` that contains the given levels."""
@@ -173,32 +208,16 @@ class SpinRotation:
         return [(2 * j + p, 2 * k + q) for j in range(len(lower.vectors) // 2)
                 for k in (j - 1, j, j + 1) if 0 <= k < n for p in (0, 1) for q in (0, 1)]
 
+    def operators(self, lower, b_lo, upper, b_up, dipole):
+        """As in the asymmetric top, a and b amplitudes interfere and c stands apart: c keeps
+        the parity of Kc while a and b change it."""
+        ops = _dipole(b_lo, b_up)
+        return [(mu, m, 0, 0, 0) for mu, m in zip(dipole, ops) if mu and m is not None]
+
     def strengths(self, lower, b_lo, upper, b_up, dipole):
-        """Line strengths in D^2. As in the asymmetric top, a and b amplitudes add
-        coherently and c stands apart; c keeps the parity of Kc while a and b change it."""
-        Nl, Nu = b_lo // 2 + 1, b_up // 2 + 1
-        Vl, Vu = lower.vectors[b_lo], upper.vectors[b_up]
-        mu_a, mu_b, mu_c = dipole
-        same = b_lo % 2 == b_up % 2
-        if same:
-            q_weight = {-1: mu_c * _SQ2, 1: mu_c * _SQ2}
-        else:
-            q_weight = {0: mu_a, -1: mu_b * _SQ2, 1: -mu_b * _SQ2}
-        q_weight = {q: w for q, w in q_weight.items() if w}
-        if not q_weight:
-            return np.zeros((Vl.shape[1], Vu.shape[1]))
-        full = _basis(Nu, b_up % 2).expand(Vu)
-        acted = np.zeros((4 * Nl, Vu.shape[1]))             # mu |upper>, in the lower basis
-        for n, o in ((Nl, Nl), (Nl - 1, 3 * Nl)):
-            K = np.arange(-n, n + 1)
-            for n2, o2 in ((Nu, Nu), (Nu - 1, 3 * Nu)):
-                if abs(n - n2) > 1 or n + n2 == 0:
-                    continue
-                f = math.sqrt(2 * n + 1) * _recoupling(n, 2 * Nl - 1, n2, 2 * Nu - 1)
-                for q, w in q_weight.items():
-                    ok = np.abs(K + q) <= n2
-                    acted[o + K[ok]] += full[o2 + K[ok] + q] * (f * w * _cg(n, K[ok], q, n2))[:, None]
-        return (_basis(Nl, b_lo % 2).expand(Vl).T @ acted) ** 2
+        """Line strengths in D^2."""
+        return strengths(self.operators(lower, b_lo, upper, b_up, dipole),
+                         lower.vectors[b_lo], upper.vectors[b_up])
 
     def derivatives(self, levels, index):
         """Hellmann-Feynman derivatives; exact because H is linear in the constants."""
@@ -209,8 +228,11 @@ class SpinRotation:
             N, parity = int(b) // 2 + 1, int(b) % 2
             at = np.flatnonzero(block == b)
             v = levels.vectors[b][:, index[at] - levels.offset[b]]
-            for i, unit in enumerate(np.eye(len(self.constants))):
-                out[at, i] = ((_basis(N, parity).project(_hamiltonian(N, unit)) @ v) * v).sum(0)
+            w = _basis(N, parity)
+            i, j = w.at // len(w.K), w.at % len(w.K)
+            vv = v[i] * v[j] * (w.factor * np.where(i == j, 1.0, 2.0))[:, None]
+            for k, unit in enumerate(np.eye(len(self.constants))):
+                out[at, k] = _elements(N, unit)[2][w.use] @ vv
         return out
 
     def format_qn(self, qn):

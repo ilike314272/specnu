@@ -394,8 +394,8 @@ function build() {
     for (const c of cells) {
       const input = textInput(c.label);
       tr.append(el('td', { className: c.state === 'excited' ? 'excited' : '', colSpan: c.span ?? 1 },
-        el('div', { className: 'fitfield' }, fitTick(c.state, c.name, c.label), input)));
-      built.push(new Field(input, { get: c.get, send: c.send, errors, steps: stepValue }));
+        el('div', { className: 'fitfield' }, c.kind && c.kind !== 'energy' ? '' : fitTick(c.state, c.name, c.label), input)));
+      built.push(new Field(input, { get: c.get, send: c.send, errors, steps: c.kind === 'count' ? (v, d) => Math.round(v) + d : stepValue }));
     }
     rows.push(tr, el('tr', {}, errors));
     return tr;
@@ -404,10 +404,12 @@ function build() {
     state: 'te', name: 'te', label: 'Te', span: 2, get: () => S.state.te, send: (te, key) => post('update', { te, ...merged(key) }, key),
   }]).classList.add('excited');
   for (const k of S.model.constants) add(k.name, k.help, ['ground', 'excited'].map(st => ({
-    state: st, name: k.name, label: `${k.name}, ${st} state`, get: () => S.state.constants[st][k.name],
+    state: st, name: k.name, kind: k.kind, label: `${k.name}, ${st} state`, get: () => S.state.constants[st][k.name],
     send: (v, key) => post('update', { constants: { [st]: { [k.name]: v } }, ...merged(key) }, key),
   })));
   $('constants').tBodies[0].replaceChildren(...rows);
+  const longest = Math.max(...S.model.constants.map(k => k.name.length));
+  $('constants').querySelector('th').style.width = `max(34px, ${longest + 1}ch)`;
 
   $('params').replaceChildren(...Object.keys(S.state.params).map(k => {
     const [label, unit, help] = PARAMS[k] ?? [k, '', ''], lim = S.param_limits?.[k];
@@ -884,12 +886,16 @@ async function openProject(file) {
     if (!a || (a === 'save' && !(await save()))) return;
   }
   try {
-    const doc = await change(async () => { const d = await call('POST', 'open', { body: file }); epoch++; return d; });
+    const doc = await change(async () => { const d = await call('POST', 'open', { body: file, query: { name: file.name } }); epoch++; return d; });
     setSaved(doc.revision); showUnsaved();
     fit = null; showFit(); notice(null); stopAssign();
     for (const f of fields) f.revert();
     resetView();
     say(`Opened ${file.name}.`);
+    if (doc.notes?.length) {
+      await ask('Opened a SpecView file', ['The constants were converted and all levels calculated anew. Please check:',
+        el('ul', {}, ...doc.notes.map(n => el('li', {}, n)))], [['OK', 'ok', true]]);
+    }
   } catch (e) { if (e.kind === 'rejected') notice(`${file.name} was not opened. ${e.message}`); else report(e); }
 }
 
@@ -934,7 +940,7 @@ onFiles('drop', async e => {
   const projects = [], data = [];
   for (const f of [...e.dataTransfer.files]) {
     const head = await f.slice(0, 200).text().catch(() => '');
-    (/\.json$/i.test(f.name) || head.includes('"specnu-project"') ? projects : data).push(f);
+    (/\.(json|svw|asn)$/i.test(f.name) || head.includes('"specnu-project"') ? projects : data).push(f);
   }
   if (projects.length > 1) { notice('Drop one project at a time.'); return; }
   if (projects.length) await openProject(projects[0]);

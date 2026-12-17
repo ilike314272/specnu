@@ -302,6 +302,14 @@ class Api(ServerCase):
             assert self.c.error("POST", "/api/open", bad)["message"]
         assert self.c.call("GET", "/api/state")["revision"] == d["revision"]
 
+    def test_open_a_specview_file(self):
+        from tests.test_legacy import made_up_lines, svw
+        data = svw(lines=made_up_lines(), files=["C:\\old\\scan.txt"])
+        d = self.c.call("POST", "/api/open?name=old.svw", data)
+        assert d["state"]["model"] == "spin-rotation" and len(d["assignments"]) == 30
+        assert "scan.txt" in d["notes"][0]
+        assert "does not have" in self.c.error("POST", "/api/open?name=a.svw", svw("SOCJT"))["message"]
+
     def test_download_names(self):
         for title in ('a"; x=1\r\nSet-Cookie: a=b', "../../etc/passwd", "Spektrum \u00e4\u4e2d",
                       "\ud800", "..."):

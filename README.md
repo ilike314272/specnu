@@ -3,6 +3,9 @@
 Simulate, assign and fit rotationally resolved molecular spectra in your web browser.
 specnu runs on your own computer, and your data stays there.
 
+**Optimized for Intel Alder Lake CPUs** (12th-generation Core), with hand-written AVX2/FMA and
+assembly code that runs on the P-cores. It also works on other computers, only slower.
+
 ![A fitted spectrum: measured data above, simulation below, fit results underneath](docs/pictures/5-accepted.png)
 
 ## Install
@@ -34,8 +37,10 @@ Then follow the [five-minute tutorial](docs/guide.md).
 
 ## What you can do
 
-- **Simulate** asymmetric tops, with or without spin-rotation coupling. The plot follows as you
-  change a constant.
+- **Simulate** asymmetric tops, radicals with spin-rotation coupling, two coupled electronic states,
+  and linear radicals. The plot follows as you change a constant.
+- **Open old SpecView files** (`.svw` and `.asn`). specnu checks them against its own calculation and
+  tells you what differs.
 - **Compare** with measured spectra from two-column text files, in cm⁻¹, MHz, GHz or nm.
 - **Assign** lines with two clicks. The second click snaps to the nearest peak.
 - **Fit** constants, with their errors and a warning when the lines cannot determine one.
@@ -48,13 +53,17 @@ Then follow the [five-minute tutorial](docs/guide.md).
 |---|---|
 | [Guide](docs/guide.md) | Learn the app step by step, look up mouse and keys, solve problems |
 | [Models](docs/models.md) | See the constants, quantum numbers and formulas |
+| [Benchmarks](docs/benchmarks.md) | See how fast it is, and measure your own computer |
 | [Python](docs/python.md) | Use specnu in scripts and notebooks, or add your own model |
 | [For developers](docs/agents/README.md) | Read the design, the old SpecView's errors and the open tasks |
 
 ## Good to know
 
 - Tested on Windows 11 with Python 3.14. It should run on macOS and Linux, but nobody has tried.
-- Old SpecView files (`.svw`, `.asn`) cannot be opened yet.
-- Crowded spectra draw much faster with the optional compiled part. On Windows with the Visual
-  Studio C++ tools installed, run `python -m specnu.native.build` once.
-- To run the tests: `python -m unittest`
+- **Build the compiled part for full speed.** On Windows with the Visual Studio C++ tools installed,
+  run `python -m specnu.native.build` once. It needs a CPU with AVX2 and FMA. Without it specnu
+  uses numpy, with the same results.
+- specnu does not use the graphics card.
+- Most old SpecView files open, but not those of every model. See
+  [Models](docs/models.md#old-specview-models).
+- To run the tests: `python -m unittest`. To measure the speed: `python -m specnu.bench`

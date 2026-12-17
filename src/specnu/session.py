@@ -35,6 +35,12 @@ _WIDTHS = ("doppler", "lorentz")
 STATES = ("ground", "excited")
 
 
+def tidy(v: float) -> float:
+    """`v` without the rounding noise of a conversion: 5.65586966, not 5.6558696600000005."""
+    short = float(f"{v:.13g}")
+    return short if abs(v - short) <= 4 * math.ulp(v) else v
+
+
 class InputError(ValueError):
     """A rejected input. `field` names the offending item, e.g. 'constants.ground.A'."""
 
@@ -74,6 +80,7 @@ class Session:
         self.revision = 0
         self.datasets: list = []            # specnu.data.Dataset
         self.last_fit = None
+        self.notes: list[str] = []          # what to check after importing an old file
         self._merge = None                  # token of the latest undo step, if it can grow
         self._cache = (None, None)
         self._levels: dict = {}             # state -> (key, Levels) last used
@@ -87,8 +94,9 @@ class Session:
     def _default(name):
         m = get_model(name)
         c = {k.name: k.default for k in m.constants}
+        x = c | {k.name: k.excited for k in m.constants if k.excited is not None}
         return {"model": name, "title": "", "units": "cm-1", "mode": "electronic",
-                "te": 22500.0, "constants": {"ground": dict(c), "excited": dict(c)},
+                "te": 22500.0, "constants": {"ground": dict(c), "excited": x},
                 "vary": {"ground": [], "excited": [], "te": True},
                 "params": {k: v[0] for k, v in PARAMETERS.items()}, "assignments": []}
 
@@ -174,7 +182,7 @@ class Session:
                     new = self._switch(new, fresh)
             if "units" in patch:
                 self._convert(new, patch.pop("units"))
-            names = {c.name for c in get_model(new["model"]).constants}
+            names = {c.name: c for c in get_model(new["model"]).constants}
             for key, value in patch.items():
                 if key == "te":
                     new["te"] = _number(value, "te")
@@ -203,13 +211,19 @@ class Session:
                         for k, v in vals.items():
                             if k not in names:
                                 raise InputError("Unknown constant.", f"constants.{st}.{k}")
-                            new["constants"][st][k] = _number(v, f"constants.{st}.{k}")
+                            c = names[k]
+                            v = _number(v, f"constants.{st}.{k}", c.lo, c.hi)
+                            if c.kind == "count" and v != int(v):
+                                raise InputError("This must be a whole number.",
+                                                 f"constants.{st}.{k}")
+                            new["constants"][st][k] = int(v) if c.kind == "count" else v
                 elif key == "vary":
                     for st, vals in value.items():
                         if st == "te":
                             new["vary"]["te"] = bool(vals)
                         elif st in STATES and isinstance(vals, list) and \
-                                all(isinstance(v, str) and v in names for v in vals):
+                                all(isinstance(v, str) and v in names
+                                    and names[v].kind == "energy" for v in vals):
                             new["vary"][st] = [c.name for c in get_model(new["model"]).constants
                                                if c.name in vals]
                         else:
@@ -237,13 +251,13 @@ class Session:
         f = U.PER_WAVENUMBER[units] / U.PER_WAVENUMBER[s["units"]]
         s["units"] = units
 
-        def scale(v):       # 5.65586966 must not come back as 5.6558696600000005
-            v *= f
-            short = float(f"{v:.13g}")
-            return short if abs(v - short) <= 4 * math.ulp(v) else v
+        def scale(v):
+            return tidy(v * f)
         s["te"] = scale(s["te"])
         for st in STATES:
-            s["constants"][st] = {k: scale(v) for k, v in s["constants"][st].items()}
+            for c in get_model(s["model"]).constants:
+                if c.kind == "energy":
+                    s["constants"][st][c.name] = scale(s["constants"][st][c.name])
         for k in _WIDTHS:
             s["params"][k] = scale(s["params"][k])
         for a in s["assignments"]:
@@ -276,6 +290,8 @@ class Session:
             excited = None if rot else self.constants("excited")
             origin = 0.0 if rot else s["te"]
             dipole = p["mu_a"], p["mu_b"], p["mu_c"]
+            if hasattr(m, "dipole"):
+                dipole = m.dipole(dipole, ground, ground if rot else excited)
 
             def compute():
                 lower = self._solve("ground", m, ground, jmax)
@@ -542,7 +558,7 @@ class Session:
             raise InputError(f"The project file is damaged ({e}).", "file") from None
         with self._lock:
             self._commit(tmp._state)
-            self.datasets, self.last_fit = data, None
+            self.datasets, self.last_fit, self.notes = data, None, []
             self._data_units, self._loaded_x = self._state["units"], {}
             self.revision += 1
 
@@ -555,14 +571,26 @@ class Session:
 
     @classmethod
     def load(cls, path) -> "Session":
-        s = cls()
+        """Open a project, or a SpecView .svw or .asn file; see `notes` after the latter."""
+        s, data = cls(), Path(path).read_bytes()
+        if s.open_bytes(data, Path(path).name):
+            s._undo.clear()
+        return s
+
+    def open_bytes(self, data: bytes, name: str = "") -> bool:
+        """Replace everything with the contents of a project or SpecView file."""
+        from . import legacy
+        if legacy.is_legacy(data, name):
+            old, notes = legacy.open_legacy(data)
+            self.restore(old.to_dict())
+            self.notes = notes
+            return True
         try:
-            doc = json.loads(Path(path).read_text(encoding="utf-8"))
+            doc = json.loads(data.decode("utf-8"))
         except (ValueError, RecursionError):
             raise InputError("This is not a specnu project file.", "file") from None
-        s.restore(doc)
-        s._undo.clear()
-        return s
+        self.restore(doc)
+        return True
 
 
 __all__ = ["InputError", "Result", "Session", "SimulationError", "PARAMETERS"]
