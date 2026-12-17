@@ -4,10 +4,12 @@
 - [Doublet with spin-rotation](#doublet-with-spin-rotation)
 - [Doublet, no symmetry](#doublet-no-symmetry)
 - [Two coupled doublet states](#two-coupled-doublet-states)
+- [Linear molecule, singlet states](#linear-molecule-singlet-states)
 - [Linear molecule, doublet states](#linear-molecule-doublet-states)
 - [Asymmetric top, any spin](#asymmetric-top-any-spin)
 - [Linear molecule, any spin](#linear-molecule-any-spin)
 - [Symmetric top, doublet E state](#symmetric-top-doublet-e-state)
+- [Several bands](#several-bands)
 - [What is missing](#what-is-missing)
 - [Old SpecView models](#old-specview-models)
 - [Nuclear-spin weights](#nuclear-spin-weights)
@@ -26,9 +28,12 @@ For molecules without electron spin. Name in Python: `asymmetric-top`.
 | A, B, C | Rotational constants, largest first |
 | DJ, DJK, DK | Quartic centrifugal distortion, Δ_J, Δ_JK, Δ_K |
 | dJ, dK | Quartic centrifugal distortion, δ_J, δ_K |
+| HJ, HJK, HKJ, HK | Sextic distortion, Φ_J, Φ_JK, Φ_KJ, Φ_K |
+| hJ, hJK, hK | Sextic distortion, φ_J, φ_JK, φ_K |
 
     H = (B+C)/2 J² + [A − (B+C)/2] Ja² + (B−C)/4 (J+² + J−²)
         − DJ J⁴ − DJK J² Ja² − DK Ja⁴ − ½ [dJ J² + dK Ja², J+² + J−²]+
+        + HJ J⁶ + HJK J⁴ Ja² + HKJ J² Ja⁴ + HK Ja⁶ + ½ [hJ J⁴ + hJK J² Ja² + hK Ja⁴, J+² + J−²]+
 
 Levels are written `J(Ka,Kc)`, and lines as upper <- lower: `2(1,2) <- 1(0,1)`.
 
@@ -88,15 +93,33 @@ Name in Python: `coupled-states`. Each state has the constants of a doublet, A t
 | Ga, Gb, Gc | Coriolis coupling, A ζ_t, B ζ_t, C ζ_t along a, b, c |
 | aa, ab, ac | Spin-orbit coupling aζ_e d along a, b, c |
 | eta, etaK, aD | Change of the Coriolis and spin-orbit coupling with rotation, along a |
-| h1, h2, e1, e2a, e2b | Terms left by vibronic and spin-orbit coupling. See the symmetric top below |
+| h1, h2, e1, e2a, e2b, h1N … h4 | Terms left by vibronic and spin-orbit coupling. See the symmetric top below |
+| Dz, Dx, D3 | Torsion-rotation, as in **Doublet, no symmetry**, the same for both states |
 | A2-A … eac2-eac | Constant of state 2 minus that of state 1 |
-| m2a, m2b, m2c | Dipole to or from state 2, in debye. µa, µb, µc belong to state 1. Not fitted |
+| m2a, m2b, m2c | Dipole to or from state 2, in debye. µa, µb, µc belong to state 1. Only a whole-spectrum fit can fit them |
 
     H = H1 ⊕ (H2 + dE) + L (−2 Σ G_g N_g + Σ a_g S_g),   L = [[0, −i], [i, 0]] between the states
 
 Levels are written `State N(Ka,Kc) J=…`. State 1 is the half of the levels with the lower
 electronic energy. If spin-orbit coupling and dE are 0, the states cannot be told apart and this
 label means little.
+
+## Linear molecule, singlet states
+
+For closed-shell linear molecules such as CO, CO₂ or C₃, and their bending levels. Name in Python:
+`linear-singlet`.
+
+| Constant | Meaning |
+|---|---|
+| Lambda | 0, 1, 2 for a Σ, Π, Δ state, or the l of a bending level. Not fitted |
+| minus | 1 for a Σ⁻ state, otherwise 0. Not fitted |
+| B, D, H | Rotational constant and centrifugal distortion |
+| q, qD | Splitting of e and f levels, and its change with J. Not for Σ states |
+
+    E = B x − D x² + H x³ ± ½ (q x + qD x²),   x = J(J+1),   + for e, − for f
+
+Levels are written `J=…e` or `J=…f`. µa is the dipole for ΔΛ = 0, and µb the one for ΔΛ = ±1; µc is not
+used. Add one [band](#several-bands) for each vibrational level.
 
 ## Linear molecule, doublet states
 
@@ -162,21 +185,42 @@ For radicals with threefold symmetry in a degenerate state, such as methoxy CH�
 | Azt | Coriolis coupling A ζ_t |
 | eta, etaK, aD | Change of the Coriolis and spin-orbit coupling with rotation |
 | h1, h2 | Coupling of the two halves of the E state by rotation |
-| e1, e2a, e2b | The same with the electron spin |
+| h1N, h2N, h1K, h2K | Their change with N and K |
+| h4 | Coupling of the two halves that changes K by 4 |
+| e1, e2a, e2b | Coupling of the two halves with the electron spin |
+| HN, HNK, HKN, HK | Sextic distortion |
 
 The formula is at the top of
-[`multiplet.py`](../src/specnu/models/multiplet.py). h1 to e2b are all the terms of second order that the
-symmetry allows. Vibronic levels themselves are not calculated: specnu has no Jahn-Teller program
+[`multiplet.py`](../src/specnu/models/multiplet.py). h1, h2, e1, e2a and e2b are all the terms of second
+order that the symmetry allows; h1N to h4 are some of fourth order. Vibronic levels themselves are not calculated: specnu has no Jahn-Teller program
 (SOCJT). Levels are written `N=… K=… Sym J=…` with the symmetry A1, A2 or E.
+
+## Several bands
+
+Up to 50 bands, each with its own model and constants, are added to one spectrum. The intensity of a line is
+multiplied by
+
+    weight · exp(−energy/kT) · Q_band / Q_species
+
+where Q_band is the partition function of the band's own lower state and Q_species is the sum of
+exp(−energy/kT) · Q_band over all different lower states of its species. Bands whose lower states are the
+same in every constant, energy and spin weight count once in this sum. So two bands from one ground state
+do not halve each other, while a hot band takes population from the cold one.
+
+A vibrational level counts only if some band starts from it. If you leave out a level with much population, all
+bands of this species come out too strong by the same factor, which a comparison of shapes does not notice.
+
+The bands do not disturb each other: there is no coupling between their levels. Use **Two coupled doublet
+states** for that.
 
 ## What is missing
 
 - **SOCJT** and other vibronic calculations, left out on purpose.
 - **Hyperfine structure.** Only its effect on intensities, the spin weights, is included.
 - **Internal rotation** (torsion) beyond Dz, Dx and D3, and Watson's S reduction.
-- Perturbations between more than two electronic states.
-- Saturation, broadening that differs from line to line, and dispersion line shapes.
-- Multistate and singlet linear models of the old SpecView.
+- Coupling between more than two electronic states, or between bands.
+- Dispersion line shapes, line mixing, Dicke narrowing, and pressure broadening that depends on Ka.
+- More than 20 parameters in one whole-spectrum fit.
 
 No quantum-chemistry program is needed. Calculated constants from one are good starting values: type
 them in, and use their expected error as search bounds.
@@ -188,11 +232,13 @@ them in, and use their expected error as search bounds.
 | Asym.Rotor(&spin-rot.), …case B Watson, …no Eab | Doublet with spin-rotation; Doublet, no symmetry if Dz, Dx or D3 is used |
 | Asym.Rotor(&spin-rot. C1 symmetry)…, also sym and ABC | Doublet, no symmetry |
 | Sandhya Watson, AsySRcomplex | Doublet, no symmetry |
-| AsySRcomplex2stsMulti | Two coupled doublet states. Not its state type AsyMulti |
+| AsySRcomplex2stsMulti | Two coupled doublet states. Its state type AsyMulti becomes one band for each level |
+| Asym.Rotor&JT | Two coupled doublet states |
+| Linear singlets, also multistate | Linear molecule, singlet states, with one band for each vibrational level |
 | Linear Doublet, Linear(S=1/2) | Linear molecule, doublet states |
-| Methoxy (Liu) | Symmetric top, doublet E state; Two coupled doublet states if it has asymmetry constants |
+| Methoxy (Liu), All Methoxy | Symmetric top, doublet E state; Two coupled doublet states if it has asymmetry constants |
 | Diatomic Triplet Sigma | Linear molecule, any spin |
-| All Methoxy, SOCJT, multistate and singlet linear, Asym.Rotor&JT, some `.asn` lists of Methoxy | Cannot be opened |
+| SOCJT | Cannot be opened |
 
 Only document files (`.svw`) and assignment lists (`.asn`) can be opened.
 
@@ -205,6 +251,7 @@ difference is. Known mistakes of the old programs:
 - **AsySRcomplex2stsMulti**: the off-diagonal spin-rotation constants act wrongly. Without them it
   agrees with specnu to 13 digits.
 - **Linear** models: the sign of gamma is wrong in part of the levels, and so is the Λ doubling.
+- **Linear singlets**: intensities were multiplied by 2J′+1 once too often. Positions are right.
 
 Details are in [the notes for developers](agents/08-reference-models.md).
 
@@ -216,7 +263,7 @@ classes, and each class has a weight, 1 at the start:
 | Model | Classes |
 |---|---|
 | Asymmetric top, Doublet with spin-rotation | Ka and Kc even or odd: ee, eo, oe, oo |
-| Linear molecules | Total parity + and − |
+| Linear molecules, singlet states too | Total parity + and − |
 | Symmetric top, doublet E state | A1 and A2 levels, E levels |
 | The other models | None: without symmetry no level has a class |
 
@@ -233,7 +280,16 @@ Intensities are absorption line strengths in cm/molecule, with the dipole in deb
 - Electronic and vibrational factors are not included. Compare relative
   intensities, unless you put them into the dipole.
 - a- and b-type amplitudes add before squaring, so the relative sign of µa and µb can matter.
-- Each line is a Voigt profile of unit area with the given half widths.
+- Each line is a Voigt profile of unit area with the given half widths. The Doppler width is the same for all
+  lines. The Lorentz half width can depend on J′, the J of the upper level:
+
+      Lorentz HWHM + (Lorentz × J′) · J′ + (Lorentz × J′(J′+1)) · J′(J′+1)
+
+  This describes, for instance, predissociation that gets faster with rotation. Values below 0 count as 0.
+- **Saturation.** With G = saturation · (line strength in D²)/(number of M components of the lower level), the
+  Lorentz half width grows by √(1 + G) and the area drops by √(1 + G). This is the steady state of a
+  two-level system, so strong lines get broad and flat. If other effects limit the signal, such as optical pumping
+  between M components, treat the number as empirical.
 
 ## Fit
 
@@ -247,11 +303,19 @@ the overlap of its wave function with the old one. If names changed, the result 
 
 ## Whole-spectrum fit
 
+- **Parameters.** All constants, Te, temperature, line widths, saturation, dipoles of every state, spin weights,
+  and weight and energy of a band: at most 20 at once. The overall height is always free, so one dipole
+  or weight must stay fixed.
 - **Search.** 30,000 trial spectra at most, by differential evolution on four islands. The loss is the
   debiased, unbalanced Sinkhorn divergence with the distance |ν − ν′| as cost, or the Wasserstein-1
   distance. Its blur shrinks from broad to about one line width. Te is found by correlation.
 - **Refinement.** Least squares on smoothed spectra with less and less smoothing. Height and baseline are not
   searched: the best height is calculated for every trial.
+- **Automatic assignment** compares peaks of the calculated spectrum with peaks of the measured one. A peak
+  counts if one line makes up at least 60 % of it; the shift by its neighbours is calculated and corrected. Each
+  match gets a probability from its residual, and only those above 0.9 are kept. If the constants
+  fitted to the lines describe the whole spectrum clearly worse than a fit to the spectrum does, the
+  latter are used and specnu tells you.
 - **Errors.** Nested sampling (one ellipsoid, 300 live points) around each good solution. The noise is
   unknown and integrated out. Neighbouring points that are not independent count less.
 - **Limits.** The errors describe the noise. They do not cover a wrong model or lines of another
@@ -262,6 +326,11 @@ the overlap of its wave function with the old one. If names changed, the result 
 
 - Asymmetric top: against a separate full-matrix calculation and closed formulas for J = 1.
 - Line strengths of all models: the sum over all lines from one level.
+- Sextic distortion and the terms h1N to h4: against matrices built in another way.
+- Linear molecule, singlet states: 93 and 139 lines of old ZnEt files, and 19 bands of C₃, at the stored
+  positions.
+- Several bands: against single spectra added with weights calculated by hand.
+- Line widths and saturation: the compiled code against numpy, for every model.
 - CO J = 1–0 intensity: within 3 % of the tabulated value.
 - Spin-rotation: energies and line strengths against an independent calculation in Hund's case (a).
 - Spin-rotation: a fit of 70 measured t-butoxy lines gives SpecView's constants.
@@ -273,6 +342,9 @@ the overlap of its wave function with the old one. If names changed, the result 
 - Linear molecule, any spin: the measured microwave lines of O₂, and the same energies as the doublet model.
 - Any spin: with mult 1 and 2 the same energies as the singlet and doublet models.
 - Symmetric top: threefold symmetry of all terms, and the energies stored in old Methoxy files.
+- Automatic assignment: 18 simulated spectra with noise and up to 400 foreign lines, no wrong line.
+- Measured spectra: whole-spectrum fits of three crowded radical spectra. See
+  [the guide](guide.md#fit-the-whole-spectrum) for the outcome.
 - Whole-spectrum fit: 150 simulated spectra with noise. The true constants scatter around the result as
   the quoted errors say (within 10 %).
 - Sinkhorn divergence, spectra in batches, nested sampling: against numpy, the normal simulation, and

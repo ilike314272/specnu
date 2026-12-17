@@ -220,6 +220,18 @@ def main():
     with specnu.launch(s, open_browser=False, block=False) as app, browser(app.url) as page:
         page.shot("7-linear")
 
+    s = specnu.Session("linear-singlet")
+    s.update({"te": 15000.0, "params": {"temperature": 300, "jmax": 60, "mu_a": 1.0, "mu_b": 0.0,
+                                        "doppler": 0.03, "lorentz": 0.02},
+              "constants": {"ground": {"Lambda": 0, "B": 0.39}, "excited": {"Lambda": 0, "B": 0.382}},
+              "band": {"name": "Cold band"}})
+    s.add_band("Hot band")
+    s.update({"te": 14760.0, "constants": {"ground": {"B": 0.394}},
+              "band": {"energy": 240.0, "share": {"excited": "b1"}}})
+    s._undo.clear()
+    with specnu.launch(s, open_browser=False, block=False) as app, browser(app.url) as page:
+        page.shot("11-bands")
+
 
 def spectrum_fits(truth):
     """Profile fit, automatic assignment and the level table, starting from poor constants."""

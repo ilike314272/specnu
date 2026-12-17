@@ -82,9 +82,9 @@ th { font-weight: 500; color: var(--muted); text-align: left; font-size: 12px; }
 .fitfield { display: flex; align-items: center; gap: 6px; }
 .fitfield input[type=text] { width: 100%; flex: 1; }
 .rotational .excited { display: none; }
-#params { display: grid; grid-template-columns: 1fr 1fr; gap: 5px 12px; align-items: start; }
-#params label { display: block; color: var(--muted); font-size: 12px; }
-#params input { width: 100%; color: var(--ink); font-size: 13px; }
+.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px 12px; align-items: start; }
+.grid label { display: block; color: var(--muted); font-size: 12px; }
+.grid input, .grid select { width: 100%; color: var(--ink); font-size: 13px; }
 #datasets { list-style: none; }
 #datasets li { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; align-items: center; gap: 0 8px; padding: 4px 0; }
 #datasets .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -211,3 +211,14 @@ dialog dt { font-weight: 600; } dialog dd { margin: 0; }
 #model { flex: 1; min-width: 0; }
 footer { align-items: baseline; }
 footer .link { line-height: inherit; min-height: 0; }
+#inputs .heading button { height: 22px; font-size: 12px; padding: 0 8px; }
+#bands { list-style: none; }
+#bands li { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto auto; align-items: center; gap: 0 6px; padding: 0 0 0 4px; border-radius: 4px; }
+#bands li.sel { background: var(--select); }
+#bands li.off button { color: var(--muted); }
+#bands li button:first-of-type { text-align: left; overflow: hidden; text-overflow: ellipsis; }
+#bands li.sel button:first-of-type { font-weight: 600; }
+#band { padding: 6px 0 10px; display: grid; gap: 5px; }
+.wide { grid-column: 1 / 3; }
+#more { margin-top: 8px; }
+#more summary { color: var(--muted); margin-bottom: 5px; }

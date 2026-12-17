@@ -99,6 +99,7 @@ MOLECULES = {
     "spin-rotation": (_SPIN | {"eab": .004}, {"eaa": .02, "eab": 0.0}),
     "spin-rotation-c1": (_SPIN | {"eab": .004, "ebc": .001, "eac": .002}, {"eaa": .02}),
     "coupled-states": (_SPIN, {"states": 2, "dE": 5.0, "aa": -40.0, "Ga": .5}),
+    "linear-singlet": ({"B": .4, "D": 1e-7}, {"Lambda": 1, "B": .38, "q": 1e-4}),
     "linear-doublet": ({"B": .4, "D": 1e-7, "gamma": .01}, {"Lambda": 1, "B": .38, "Aso": 60.0}),
     "asymmetric-multiplet": (_SPIN | {"mult": 3}, {"mult": 3, "Dss": .3, "Ess": .02}),
     "linear-multiplet": ({"mult": 3, "B": .4, "D": 1e-7, "gamma": -.01, "lambda": 2.0},

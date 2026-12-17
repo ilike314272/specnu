@@ -15,7 +15,8 @@ operator L = [[0, -i], [i, 0]] between them (Liu and Miller's twofold model):
 
     H = H_1 (+) (H_2 + dE) + L (-2 sum_g G_g N_g + sum_g a_g S_g)
 
-with G_g = B_g zeta_t,g (Coriolis) and a_g the components of a zeta_e d (spin-orbit).
+with G_g = B_g zeta_t,g (Coriolis) and a_g the components of a zeta_e d (spin-orbit). It also has the
+Jahn-Teller terms written out in :mod:`multiplet`, and Dz, Dx, D3 in both states.
 
 Except for Dz, Dx and D3, H is even under time reversal T, and T^2 = +1 for functions of the
 molecular angles with M left out. In the basis |x> + T|x>, i(|x> - T|x>) used here, such an H
@@ -33,10 +34,9 @@ import scipy.sparse as sp
 from ..core.blas import one_thread
 from ..core.blocks import real_csr, solve_blocks, strengths
 from ..core.types import Levels
-from .asymmetric_top import _SQ2, AsymmetricTop, _cg
+from .asymmetric_top import _SQ2, QUARTIC, SEXTIC, _cg
 from .base import Constant
 
-_WATSON = AsymmetricTop.constants
 _EPS = ("aa", "bb", "cc", "ab", "bc", "ac")
 _AXES = "abc"
 
@@ -107,6 +107,9 @@ def _terms(J2, S2=1):
     d = B2 - C2
     out = {"A": A2, "B": B2, "C": C2, "DJ": -N2 @ N2, "DJK": -N2 @ A2, "DK": -A2 @ A2,
            "dJ": -2 * N2 @ d, "dK": -(A2 @ d + d @ A2)}
+    N4, A4, e = N2 @ N2, A2 @ A2, A2 @ d + d @ A2
+    out |= {"HJ": N4 @ N2, "HJK": N4 @ A2, "HKJ": N2 @ A4, "HK": A4 @ A2,
+            "hJ": 2 * N4 @ d, "hJK": N2 @ e, "hK": A4 @ d + d @ A4}
     for p in _EPS:
         i, j = (_AXES.index(x) for x in p)
         m = 0.5 * (N[i] @ S[j] + S[j] @ N[i])
@@ -205,6 +208,11 @@ ELECTRONIC = (
     Constant("e1", 0.0, "Spin-rotation between the components, N_b S_b - N_c S_c"),
     Constant("e2a", 0.0, "Spin-rotation between the components, N_a S_b"),
     Constant("e2b", 0.0, "Spin-rotation between the components, N_b S_a"),
+    Constant("h1N", 0.0, "Jahn-Teller term h1, change with N"),
+    Constant("h2N", 0.0, "Jahn-Teller term h2, change with N"),
+    Constant("h1K", 0.0, "Jahn-Teller term h1, change with K"),
+    Constant("h2K", 0.0, "Jahn-Teller term h2, change with K"),
+    Constant("h4", 0.0, "Jahn-Teller term of fourth order, K and K +- 4"),
 )
 
 
@@ -214,20 +222,27 @@ def _electronic(J2):
     in the real basis. See :mod:`multiplet`."""
     N, S = _angular(J2)
     L, Z, X = np.array([[0, -1j], [1j, 0]]), np.diag([1.0, -1.0]), np.array([[0, 1.0], [1, 0]])
-    a2 = N[0] @ N[0]
+    a2, n2 = N[0] @ N[0], sum(n @ n for n in N)
+    up = N[1] + 1j * N[2]
+    up = up @ up @ up @ up
+    down = up.conj().T
 
     def both(p, q):
         return 0.5 * (p @ q + q @ p)
 
     def pair(x, y):
         return sp.kron(Z, x) + sp.kron(X, y)
-    ops = {"eta": sp.kron(L, N[0] @ sum(n @ n for n in N)), "etaK": sp.kron(L, N[0] @ a2),
+    one = np.eye(2)
+    ops = {"eta": sp.kron(L, N[0] @ n2), "etaK": sp.kron(L, N[0] @ a2),
            "aD": sp.kron(L, both(a2, S[0])),
            "h1": pair(N[1] @ N[1] - N[2] @ N[2], 2 * both(N[1], N[2])),
            "h2": 2 * pair(both(N[0], N[1]), -both(N[0], N[2])),
            "e1": pair(both(N[1], S[1]) - both(N[2], S[2]), both(N[1], S[2]) + both(N[2], S[1])),
            "e2a": pair(both(N[0], S[1]), -both(N[0], S[2])),
-           "e2b": pair(both(N[1], S[0]), -both(N[2], S[0]))}
+           "e2b": pair(both(N[1], S[0]), -both(N[2], S[0])),
+           "h4": pair((up + down) / 2, (up - down) * 0.5j)}
+    for k in ("h1", "h2"):
+        ops |= {k + "N": both(sp.kron(one, n2), ops[k]), k + "K": both(sp.kron(one, a2), ops[k])}
     U = sp.kron(np.eye(2), _real_basis(J2))
     return {k: _clean(U.conj().T @ m @ U, 1e-11 * max(1.0, abs(m).max())) for k, m in ops.items()}
 
@@ -276,15 +291,18 @@ class _OperatorModel:
         return out
 
 
+TORSION = (
+    Constant("Dz", 0.0, "Torsion-rotation, times N_a"),
+    Constant("Dx", 0.0, "Torsion-rotation, times N_b"),
+    Constant("D3", 0.0, "Torsion-rotation, times N_a cubed"),
+)
+
+
 class SpinRotationC1(_OperatorModel):
     name = "spin-rotation-c1"
     title = "Doublet, no symmetry"
     qn_names = ("N", "Ka", "Kc", "2J")
-    constants = _WATSON + _spin_rotation_constants() + (
-        Constant("Dz", 0.0, "Torsion-rotation, times N_a"),
-        Constant("Dx", 0.0, "Torsion-rotation, times N_b"),
-        Constant("D3", 0.0, "Torsion-rotation, times N_a cubed"),
-    )
+    constants = QUARTIC + _spin_rotation_constants() + TORSION + SEXTIC
 
     @staticmethod
     @lru_cache(512)
@@ -320,7 +338,7 @@ class CoupledStates(_OperatorModel):
     constants = (
         Constant("states", 2, "Number of electronic states, 1 or 2. With 1, only A to eac are used",
                  excited=1, kind="count", lo=1, hi=2),
-    ) + _WATSON + _spin_rotation_constants() + (
+    ) + QUARTIC + _spin_rotation_constants() + (
         Constant("dE", 50.0, "Energy of state 2 minus state 1, without spin-orbit coupling"),
         Constant("Ga", 0.0, "Coriolis coupling, A zeta_t along a"),
         Constant("Gb", 0.0, "Coriolis coupling, B zeta_t along b"),
@@ -330,10 +348,10 @@ class CoupledStates(_OperatorModel):
         Constant("ac", 0.0, "Spin-orbit coupling, a zeta_e d along c"),
     ) + tuple(Constant(f"{n}2-{n}", 0.0, f"{n} of state 2 minus {n} of state 1")
               for n in ("A", "B", "C") + tuple("e" + p for p in _EPS)) + (
-        Constant("m2a", 0.0, "Dipole from state 2, a component, in debye", kind="number"),
-        Constant("m2b", 0.0, "Dipole from state 2, b component, in debye", kind="number"),
-        Constant("m2c", 0.0, "Dipole from state 2, c component, in debye", kind="number"),
-    ) + ELECTRONIC
+        Constant("m2a", 0.0, "Dipole from state 2, a component, in debye", kind="dipole"),
+        Constant("m2b", 0.0, "Dipole from state 2, b component, in debye", kind="dipole"),
+        Constant("m2c", 0.0, "Dipole from state 2, c component, in debye", kind="dipole"),
+    ) + ELECTRONIC + TORSION + SEXTIC
     _names = [c.name for c in constants]
 
     @staticmethod

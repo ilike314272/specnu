@@ -297,7 +297,9 @@ function applyState(doc, force = false) {
     epoch++;
     bounds.clear(); plot.highlight = null;
   }
-  if (old && (old.state.mode !== s.mode || old.state.model !== s.model)) { epoch++; showAll = true; bounds.clear(); plot.highlight = null; }
+  const other = !!old && old.state.band.id !== s.band.id;       // another band is selected
+  if (other) { for (const f of [...built, ...bandFields]) f.revert(); plot.highlight = null; }
+  if (old && (old.state.mode !== s.mode || !other && old.state.model !== s.model)) { epoch++; showAll = true; bounds.clear(); plot.highlight = null; }
   if (old && old.state.model !== s.model) { table.filter = { ground: '', excited: '', lines: '' }; table.sort = {}; filterField.revert(); }
   const ids = new Set(doc.datasets.map(d => d.id));
   seriesSlot = new Map([...seriesSlot].filter(([id]) => ids.has(id)));
@@ -325,7 +327,7 @@ function applyState(doc, force = false) {
   document.title = s.title ? `${s.title} – specnu` : 'specnu';
   $('line-count').textContent = doc.stats.n_lines.toLocaleString('en');
   $('rms').textContent = doc.stats.rms === null ? '–' : `${sig(doc.stats.rms)} ${UNIT[s.units]}`;
-  showUnsaved(); showWarnings(); showData(); showAssignments(); showFit(); showTable();
+  showUnsaved(); showWarnings(); showBands(); showData(); showAssignments(); showFit(); showTable();
   if (showAll) resetView();
   showView();
   plot.draw();
@@ -333,7 +335,7 @@ function applyState(doc, force = false) {
 }
 
 const isVaried = c => c.dataset.state === 'te' ? S.state.vary.te : S.state.vary[c.dataset.state].includes(c.dataset.vary);
-const signature = d => JSON.stringify([d.state.model, d.model.constants, Object.keys(d.state.params), d.models]);
+const signature = d => JSON.stringify([d.state.model, d.model.constants, Object.keys(d.state.params), d.models, d.bands.length > 1]);
 function resetView() { plot.hist = []; plot.at = -1; plot.view = null; plot.showFull(); }
 
 /** Three significant digits, without an exponent where that stays short. */
@@ -362,10 +364,17 @@ const PARAMS = {                          // label, unit ('unit' = session unit)
   jmax: ['J max', '', 'Highest J calculated'],
   doppler: ['Doppler HWHM', 'unit', 'Gaussian half width at half maximum'],
   lorentz: ['Lorentz HWHM', 'unit', 'Lorentzian half width at half maximum'],
+  lorentz_j: ['Lorentz × J′', 'unit', 'Added to the Lorentz half width for every unit of the upper J'],
+  lorentz_jj: ['Lorentz × J′(J′+1)', 'unit', 'Added to the Lorentz half width, times J′(J′+1) of the upper level'],
+  saturation: ['Saturation', '/D²', 'Strong lines get wider and lower: the half width grows by √(1 + G), where G is this number times the line strength in debye² divided by the number of M components of the lower level. 0 turns it off.'],
+  weight: ['Weight', '', 'Amount of this isotopologue, or anything else that scales the band'],
+  energy: ['Energy of lower state', 'unit', 'How far the lower state lies above that of the first band. It sets the Boltzmann factor of a hot band; 0 for another isotopologue.'],
+  species: ['Species', '', 'Bands with the same number belong to one molecule and share its partition function. Give each isotopologue its own number.'],
   cutoff: ['Cutoff', '× strongest', 'Lines weaker than this fraction of the strongest are left out'],
   ...Object.fromEntries([0, 1, 2, 3].map(i => [`spin_${i + 1}`, ['', '', 'Nuclear-spin weight of these levels. Only the ratios matter.']])),
   mu_a: ['Dipole μa', 'D', ''], mu_b: ['Dipole μb', 'D', ''], mu_c: ['Dipole μc', 'D', ''],
 };
+const OWN = /^(mu_|lorentz|spin_)/, MORE = ['saturation', 'lorentz_j', 'lorentz_jj'];
 const built = [];                         // fields that belong to the current model
 
 function textInput(label) {
@@ -416,7 +425,7 @@ function build() {
   $('constants').querySelector('th').style.width = `max(34px, ${longest + 1}ch)`;
 
   const classes = S.model.spin_classes, spinOf = k => /^spin_\d$/.test(k) ? Number(k.slice(5)) - 1 : -1;
-  $('params').replaceChildren(...Object.keys(S.state.params).filter(k => spinOf(k) < classes.length).map(k => {
+  const number = (k, get, send) => {
     const [name, unit, help] = PARAMS[k] ?? [k, '', ''], lim = S.param_limits?.[k];
     const label = spinOf(k) < 0 ? name : `Spin weight ${classes[spinOf(k)]}`;
     const input = el('input', { type: 'text', inputMode: 'decimal', autocomplete: 'off', spellcheck: false, id: `param-${k}` });
@@ -424,21 +433,75 @@ function build() {
     if (unit === 'unit') small.dataset.unit = '';
     const box = el('div', {}, el('label', { title: help, htmlFor: input.id }, `${label} `, small), input);
     built.push(new Field(input, {
-      get: () => S.state.params[k], send: (v, key) => post('update', { params: { [k]: v }, ...merged(key) }, key),
-      steps: k === 'jmax' ? (v, d) => Math.max(0, Math.round(v) + d) : stepValue,
-      hint: lim ? `${lim[0]} to ${lim[1]}` : '',
+      get, send, steps: k === 'jmax' ? (v, d) => Math.max(0, Math.round(v) + d) : k === 'species' ? (v, d) => Math.max(1, v + d) : stepValue,
+      hint: lim && lim[1] < 1e9 ? `${lim[0]} to ${lim[1]}` : '',
     }));
     return box;
-  }));
+  };
+  const params = keys => keys.map(k => number(k, () => S.state.params[k], (v, key) => post('update', { params: { [k]: v }, ...merged(key) }, key)));
+  const several = S.bands.length > 1, shown = Object.keys(S.state.params).filter(k => spinOf(k) < classes.length && !MORE.includes(k));
+  $('params').replaceChildren(...params(shown.filter(k => !several || !OWN.test(k))));
+  $('own-params').replaceChildren(...params(shown.filter(k => several && OWN.test(k))));
+  $('own-heading').hidden = !several;
+  $('more-params').replaceChildren(...params(MORE));
+  if (MORE.some(k => S.state.params[k])) $('more').open = true;
+  $('band-numbers').replaceChildren(...['weight', 'energy', 'species'].map(k => number(k, () => S.state.band[k],
+    (v, key) => post('update', { band: { [k]: v }, ...merged(key) }, key))));
   $('model').replaceChildren(...S.models.map(m => el('option', { value: m.name }, m.title || m.name)));
   $('model-label').hidden = S.models.length < 2;
 }
+
+// ---- bands ----------------------------------------------------------------------------
+
+const bandFields = [new Field($('band-name'), { text: true, get: () => S?.state.band.name, send: name => post('update', { band: { name } }) })];
+const bandPath = id => `band/${encodeURIComponent(id)}`;
+const currentBand = () => S.bands.find(b => b.id === S.state.band.id);
+
+function showBands() {
+  const list = $('bands'), now = S.state.band.id, key = JSON.stringify([S.bands, now]);
+  if (list.dataset.key === key) return;
+  list.dataset.key = key;
+  list.hidden = $('band').hidden = S.bands.length < 2;
+  const held = list.contains(document.activeElement) && document.activeElement.dataset.id;
+  list.replaceChildren(...S.bands.map(b => {
+    const on = el('input', { type: 'checkbox', checked: b.on, title: 'Include in the spectrum and the fits' });
+    const name = el('button', { className: 'plain', title: 'Edit this band' }, b.title);
+    const drop = el('button', { className: 'plain', title: 'Remove' }, '×');
+    on.setAttribute('aria-label', `Include ${b.title}`); drop.setAttribute('aria-label', `Remove ${b.title}`);
+    name.setAttribute('aria-pressed', b.id === now); name.dataset.id = b.id;
+    on.onchange = () => post(bandPath(b.id), { on: on.checked }).catch(e => { on.checked = !on.checked; report(e); });
+    name.onclick = () => selectBand(b.id);
+    drop.onclick = () => change(() => call('DELETE', bandPath(b.id))).then(() => say(`${b.title} removed. Undo brings it back.`)).catch(report);
+    return el('li', { className: `${b.id === now ? 'sel' : ''} ${b.on ? '' : 'off'}` }, on, name,
+      el('small', {}, b.assigned ? `${b.assigned} assigned` : ''), drop);
+  }));
+  if (held) [...list.querySelectorAll('button')].find(b => b.dataset.id === held)?.focus();
+  $('band-name').placeholder = currentBand().title;
+  for (const menu of document.querySelectorAll('[data-share]')) {
+    const st = menu.dataset.share, me = currentBand();
+    menu.replaceChildren(el('option', { value: '' }, 'its own'), ...S.bands.filter(b => b.id !== now && b.model === me.model)
+      .map(b => el('option', { value: b.id }, `same as ${b.title}`)));
+    menu.value = me.share[st][0] ?? '';
+  }
+}
+
+async function selectBand(id) {
+  if (assigning) stopAssign();
+  try { await post(bandPath(id), { select: true }); } catch (e) { report(e); }
+}
+for (const menu of document.querySelectorAll('[data-share]')) menu.onchange = async () => {
+  try { await post('update', { band: { share: { [menu.dataset.share]: menu.value } } }); }
+  catch (e) { $('bands').dataset.key = ''; showBands(); report(e); }
+};
+$('add-band').onclick = () => {
+  if (S) post('bands').then(() => { say('Added a copy of the band. Change its constants, or share a state.'); $('band-name').focus(); }).catch(report);
+};
 
 new Field($('title'), { text: true, get: () => S?.state.title, send: title => post('update', { title }) });
 
 for (const k of ['units', 'mode', 'model']) $(k).onchange = async e => {
   const value = e.target.value;
-  if (k === 'model' && S.assignments.length && await ask('Change the model?',
+  if (k === 'model' && S.assignments.length && await ask(S.bands.length > 1 ? `Change the model of ${currentBand().title}?` : 'Change the model?',
     ['The assignments name levels of the current model and will be removed. Constants that both models have are kept. You can undo this.'],
     [['Cancel', ''], ['Change model', 'yes', true]]) !== 'yes') { e.target.value = S.state.model; return; }
   try { await post('update', { [k]: value }); }
@@ -500,7 +563,7 @@ async function loadView() {
       loadedRevision = v.revision;
       plot.shift = plot.linkShift;
       if (assigning) {
-        const i = v.lines.label.indexOf(assigning.label);
+        const i = v.lines.label.indexOf(fullLabel(assigning));
         plot.highlight = i < 0 ? null : v.lines.freq[i];
       }
       v.data = v.data.filter(d => seriesSlot.has(d.id));
@@ -584,6 +647,7 @@ $('lock').onchange = e => { plot.locked = e.target.checked; plot.draw(); };
 // ---- lines at a position, assigning ---------------------------------------------------
 
 let nearRequest = null, nearSeq = 0, assigning = null;
+const fullLabel = l => l.band_name ? `${l.label}, ${l.band_name}` : l.label;
 
 function hideNear() {
   nearSeq++;
@@ -609,7 +673,7 @@ function listLines(lines, x, y) {
     el('p', {}, only ? 'Assign this line?' : `${lines.length}${lines.length >= 20 ? ' strongest' : ''} lines here. Choose one to assign.`),
     ...lines.map(l => {
       const b = el('button', { className: only ? 'only' : '', title: `Intensity ${l.intensity.toExponential(3)} cm/molecule` },
-        el('span', {}, l.label + (done.has(l.label) ? ' (assigned)' : '')), el('span', {}, showFreq(l.freq)),
+        el('span', {}, fullLabel(l) + ((!l.band || l.band === S.state.band.id) && done.has(l.label) ? ' (assigned)' : '')), el('span', {}, showFreq(l.freq)),
         el('small', {}, percent(l.intensity / top)));
       b.onclick = () => startAssign(l);
       return b;
@@ -631,7 +695,7 @@ function startAssign(line) {
   hideNear();
   assigning = line;
   plot.assigning = true; plot.highlight = line.freq; setSnap();
-  $('banner-text').textContent = `Click the measured peak for ${line.label}`;
+  $('banner-text').textContent = `Click the measured peak for ${fullLabel(line)}`;
   showBanner(true);
   canvas.focus({ preventScroll: true });
 }
@@ -653,7 +717,7 @@ async function assign(f) {
   const line = assigning, d = decimals(), clicked = Number(f.toFixed(d)), snap = plot.snapPx * plot.perPixel;
   stopAssign(); nearRequest = null;
   try {
-    const doc = await post('assign', { lower: line.lower, upper: line.upper, observed: clicked, snap });
+    const doc = await post('assign', { lower: line.lower, upper: line.upper, observed: clicked, snap, ...(line.band ? { band: line.band } : {}) });
     const a = doc.assignments.find(q => `${q.lower}` === `${line.lower}` && `${q.upper}` === `${line.upper}`);
     if (!a) return;
     select(a.id, false);
@@ -728,9 +792,8 @@ $('clear').onclick = () => post('assignments/remove', { ids: S.assignments.map(a
 
 let fit = null, fitting = false;          // fit: {fit, summary, inputs, units, accepted}
 
-/** Everything a fit depends on. It can only be accepted while this is unchanged. */
-const fitInputs = (d, kind) => JSON.stringify([d.state.model, d.state.units, d.state.mode, d.state.te, d.state.constants, d.state.vary,
-  kind === 'lines' ? null : d.state.params, d.assignments.map(a => [a.id, a.observed, a.weight, a.active])]);
+/** Stands for everything a fit depends on. It can only be accepted while this is unchanged. */
+const fitInputs = (d, kind) => d.fit.inputs[kind === 'lines' ? 'lines' : 'spectrum'];
 
 function showFit() {
   const box = $('fit-result'), [ready, why] = showMethod();
@@ -763,7 +826,7 @@ function showFit() {
     try { await navigator.clipboard.writeText(fit.summary); say('Summary copied.'); }
     catch { getSelection().selectAllChildren(pre); say('Press Ctrl+C to copy the selected summary.'); }
   };
-  const u = UNIT[fit.units], more = [], lines = fit.kind === 'assign' ? r.fit : r;       // lines: the fit inside
+  const u = UNIT[fit.units], more = [], lines = fit.kind === 'assign' ? r.fit ?? (r.params.length ? r : null) : r;       // lines: the fit inside
   let text;
   if (fit.kind === 'profile') {
     text = `rms residual ${sig(100 * r.rms)}% of the strongest point. ${r.evaluations.toLocaleString('en')} spectra compared.`;
@@ -771,7 +834,7 @@ function showFit() {
     if (other.length > 1) more.push(el('p', {}, `Solutions found: ${other.length}, with probabilities ${other.map(s => sig(s.probability)).join(', ')}. The best one is shown.`));
   } else if (fit.kind === 'assign') {
     text = `${r.assignments.length} lines assigned. Of ${r.expected} lines that should be visible alone, ${r.found} have a peak; ${Math.round(r.chance)} would by chance.`
-      + (lines ? ` rms ${sig(lines.rms)} ${u}.` : '');
+      + (r.fit ? ` rms ${sig(lines.rms)} ${u}.` : '');
   } else text = `${r.n_lines} lines, ${r.n_params} parameters. rms ${sig(r.rms)} ${u}.`;
   box.replaceChildren(
     ...(lines?.converged === false ? [el('p', { className: 'warn' }, lines.message || 'Not converged.')] : []),
@@ -786,17 +849,33 @@ const METHOD_HELP = {
   assign: 'Matches calculated lines to measured peaks and fits the ticked constants, round after round. Start within a few line widths.',
   profile: 'Compares whole spectra, so no assignments are needed. It searches between the bounds and then gives errors by nested sampling. This takes 10 seconds to a minute.',
 };
-const FITTABLE = ['temperature', 'doppler', 'lorentz', 'mu_a', 'mu_b', 'mu_c'];
-const bounds = new Map();                 // 'state.name' -> {state, name, lo, hi, edited}
-const extra = new Set();                  // parameters to fit besides the ticked constants
+const bounds = new Map();                 // 'state.name.band' -> {state, name, band, lo, hi, edited}
+const extra = new Set();                  // such keys, to fit besides the ticked constants
 const boundRows = new Map();
 let asked = '', seed = 0, tolerance = null;
 
-const boundLabel = (state, name) => state === 'te' ? 'Te' : state === 'params' ? PARAMS[name][0] : `${name} ${state}`;
+const spinLabel = k => /^spin_\d$/.test(k) ? `Spin weight ${S.model.spin_classes[k.slice(5) - 1] ?? k.slice(5)}` : null;
+/** Name of a parameter, with the band if it belongs to another one than the selected one. */
+function boundLabel(state, name, band) {
+  const text = state === 'te' ? 'Te' : state === 'params' || state === 'band' ? spinLabel(name) ?? PARAMS[name][0] : `${name} ${state}`;
+  return band && band !== S.state.band.id ? `${text}, ${S.bands.find(b => b.id === band)?.title ?? band}` : text;
+}
+/** What can be fitted to the spectrum besides ticked constants, for the selected band. */
+function fittable() {
+  const now = S.state.band.id, rot = S.state.mode === 'rotational', several = S.bands.length > 1;
+  const own = ['lorentz', 'mu_a', 'mu_b', 'mu_c', ...S.model.spin_classes.map((_, i) => `spin_${i + 1}`), 'lorentz_j', 'lorentz_jj'];
+  const dipoles = S.model.constants.filter(c => c.kind === 'dipole').flatMap(c => (rot ? ['ground'] : ['ground', 'excited']).map(st => [st, c.name, now]));
+  return [...['temperature', 'doppler', 'saturation'].map(n => ['params', n, '']), ...own.map(n => ['params', n, now]),
+    ...dipoles, ...(several ? [['band', 'weight', now], ['band', 'energy', now]] : [])];
+}
 function wantedBounds() {
-  const v = S.state.vary, rot = S.state.mode === 'rotational';
-  const of = st => S.model.constants.map(c => c.name).filter(n => v[st].includes(n)).map(n => [st, n]);
-  return [...of('ground'), ...(rot ? [] : of('excited')), ...(!rot && v.te ? [['te', 'te']] : []), ...[...extra].map(n => ['params', n])];
+  const on = new Set(S.bands.filter(b => b.on).map(b => b.id)), names = new Set(S.model.constants.map(c => c.name));
+  for (const k of extra) {                // what no longer exists
+    const [state, name, band] = k.split('.');
+    if (band && !S.bands.some(b => b.id === band) || band === S.state.band.id && (
+      (state === 'ground' || state === 'excited') && !names.has(name) || /^spin_/.test(name) && name.slice(5) > S.model.spin_classes.length)) extra.delete(k);
+  }
+  return [...S.fit.varied, ...[...extra].map(k => k.split('.')).filter(([st, , b]) => (!b || on.has(b)) && !(st === 'excited' && S.state.mode === 'rotational'))];
 }
 
 /** Show the form of the chosen method. Returns whether it can run, and why not. */
@@ -819,16 +898,16 @@ function showMethod() {
   const want = wantedBounds();
   showBounds(want);
   if (!want.length) return [false, 'Tick the constants to fit.'];
-  return want.every(([s, n]) => bounds.has(`${s}.${n}`)) ? [true, `${want.length} parameter${want.length === 1 ? '' : 's'}`] : [false, ''];
+  return want.every(k => bounds.has(k.join('.'))) ? [true, `${want.length} parameter${want.length === 1 ? '' : 's'}`] : [false, ''];
 }
 
 function showBounds(want) {
   const keys = want.map(k => k.join('.')), body = $('bounds').tBodies[0];
   for (const [k, r] of boundRows) if (!keys.includes(k)) { r.fields.forEach(f => f.remove()); r.nodes.forEach(n => n.remove()); boundRows.delete(k); }
-  for (const [state, name] of want) {
-    const k = `${state}.${name}`;
+  for (const [state, name, band] of want) {
+    const k = [state, name, band].join('.');
     if (!boundRows.has(k)) {
-      const label = boundLabel(state, name), errors = el('td', { colSpan: 4 }), tr = el('tr', {}, el('th', { scope: 'row' }, label));
+      const label = boundLabel(state, name, band), errors = el('td', { colSpan: 4 }), tr = el('tr', {}, el('th', { scope: 'row' }, label));
       const made = ['lo', 'hi'].map(side => {
         const input = textInput(`${label}, ${side === 'lo' ? 'from' : 'to'}`);
         tr.append(el('td', {}, input));
@@ -842,35 +921,38 @@ function showBounds(want) {
       const drop = el('button', { className: 'plain', title: 'Do not fit this' }, '×');
       drop.setAttribute('aria-label', `Do not fit ${label}`);
       drop.onclick = () => {
-        if (state === 'params') { extra.delete(name); showFit(); return; }
+        if (extra.delete(k)) { showFit(); return; }
+        if (band !== S.state.band.id) { say('Select that band, then untick the constant.'); return; }
         const vary = state === 'te' ? { te: false } : { [state]: S.state.vary[state].filter(n => n !== name) };
         post('update', { vary }).catch(report);
       };
       tr.append(el('td', {}, drop));
       boundRows.set(k, { fields: made, nodes: [tr, el('tr', {}, errors)] });
     }
+    const head = boundRows.get(k).nodes[0].firstElementChild, title = boundLabel(state, name, band);
+    if (head.textContent !== title) head.textContent = title;
     body.append(...boundRows.get(k).nodes.filter(n => n.parentNode !== body));
     for (const f of boundRows.get(k).fields) f.sync();
   }
   $('bounds').hidden = !want.length;
-  const free = FITTABLE.filter(n => !extra.has(n)), add = $('add-bound');
-  if (add.dataset.key !== `${free}`) {
-    add.dataset.key = `${free}`;
-    add.replaceChildren(el('option', { value: '' }, 'choose…'), ...free.map(n => el('option', { value: n }, PARAMS[n][0])));
+  const free = fittable().filter(k => !extra.has(k.join('.'))), add = $('add-bound'), list = JSON.stringify([free, S.model.spin_classes]);
+  if (add.dataset.key !== list) {
+    add.dataset.key = list;
+    add.replaceChildren(el('option', { value: '' }, 'choose…'), ...free.map(k => el('option', { value: k.join('.') }, boundLabel(...k))));
   }
   suggestBounds(want);
 }
 
 /** Bounds that nobody typed follow the present values. */
 async function suggestBounds(want) {
-  const open = want.filter(([s, n]) => !bounds.get(`${s}.${n}`)?.edited);
-  const key = JSON.stringify([open, S.state.units, S.state.model, S.state.te, S.state.constants, S.state.params]);
+  const open = want.filter(k => !bounds.get(k.join('.'))?.edited);
+  const key = JSON.stringify([open, S.fit.inputs.spectrum]);
   if (!open.length || key === asked) return;
   asked = key;
   try {
-    const r = await call('POST', 'fit/bounds', { json: { keys: open } });
+    const r = await call('POST', 'fit/bounds', { json: { keys: open.map(k => k[2] ? k : k.slice(0, 2)) } });
     if (key !== asked) return;
-    for (const b of r.bounds) bounds.set(`${b.state}.${b.name}`, b);
+    for (const b of r.bounds) bounds.set([b.state, b.name, b.band ?? ''].join('.'), b);
     showFit();
   } catch (e) { report(e); }
 }
@@ -917,7 +999,10 @@ async function startJob(method) {
   const json = { data: $('fit-data').value || null };
   if ($('fit-visible').checked) Object.assign(json, { lo: plot.lo, hi: plot.hi });
   if (method === 'assign') return call('POST', 'fit/assign', { json: { ...json, tolerance } });
-  json.bounds = wantedBounds().map(([state, name]) => { const { lo, hi } = bounds.get(`${state}.${name}`); return { state, name, lo, hi }; });
+  json.bounds = wantedBounds().map(k => {
+    const { lo, hi } = bounds.get(k.join('.')), [state, name, band] = k;
+    return { state, name, lo, hi, ...(band ? { band } : {}) };
+  });
   return call('POST', 'fit/profile', { json: { ...json, seed, loss: $('loss').value } });
 }
 /** After a reload of the page, a fit may still be running. */
@@ -940,7 +1025,7 @@ function fitTable(r) {
     const cell = (v, t) => el('td', { title: Number.isFinite(v) ? String(v) : '' }, t);
     const change = p.value - p.start;
     return el('tr', { className: weak ? 'weak' : '' },
-      el('td', {}, boundLabel(p.state, p.name), ...(weak ? [el('small', {}, weak)] : [])),
+      el('td', {}, boundLabel(p.state, p.name) + (p.band_name ? `, ${p.band_name}` : ''), ...(weak ? [el('small', {}, weak)] : [])),
       cell(p.start, num(p.start)), cell(p.value, num(p.value)), cell(p.error, ok ? num(p.error) : '–'),
       cell(change, (change > 0 ? '+' : '') + num(change)));
   })));
@@ -949,8 +1034,8 @@ function fitTable(r) {
 /** What is wrong with this parameter, in a word or two: from warnings such as
  *  "Weakly determined: ground A, Te. The assigned lines ...". Empty if nothing is. */
 function weakness(p, warnings) {
-  if (!Number.isFinite(p.error)) return 'not determined';
-  const label = p.state === 'te' ? 'Te' : `${p.state} ${p.name}`;
+  if (!Number.isFinite(p.error)) return warnings.some(w => w.includes('without errors')) ? '' : 'not determined';
+  const label = (p.state === 'te' ? 'Te' : `${p.state} ${p.name}`) + (p.band_name ? ` of ${p.band_name}` : '');
   for (const w of warnings) {
     const m = /^([^:.]+): (.*?)\. /.exec(w);
     if (m && m[2].split(', ').includes(label)) return m[1].toLowerCase();
@@ -1016,7 +1101,7 @@ async function showTable(more = false) {
     const r = await call('GET', `table/${k}`, { query: { filter, sort: by, descending: down ? 1 : 0, limit: PAGE, offset: more ? table.rows.length : 0 } });
     table.rows = more ? [...table.rows, ...r.rows] : r.rows;
     table.total = r.total;
-    $('table-note').textContent = `${r.total.toLocaleString('en')} ${k === 'lines' ? 'line' : 'level'}${r.total === 1 ? '' : 's'}${table.rows.length < r.total ? `, first ${table.rows.length} shown` : ''}. `
+    $('table-note').textContent = `${S.bands.length > 1 ? `${currentBand().title}: ` : ''}${r.total.toLocaleString('en')} ${k === 'lines' ? 'line' : 'level'}${r.total === 1 ? '' : 's'}${table.rows.length < r.total ? `, first ${table.rows.length} shown` : ''}. `
       + (k === 'lines' ? 'Click one to see it in the plot.' : 'Click one to list its lines.');
     $('table-note').className = 'hint';
     drawTable(k, by, down);
@@ -1199,15 +1284,14 @@ onFiles('drop', async e => {
 
 /** Range and number of points for an exported spectrum: five points per half width, within reason. */
 function exportRange(which) {
-  const [lo, hi] = which === 'view' ? [plot.lo, plot.hi] : plot.full, { doppler: g, lorentz: l } = S.state.params;
-  const w = 0.5346 * l + Math.sqrt(0.2166 * l * l + g * g);
+  const [lo, hi] = which === 'view' ? [plot.lo, plot.hi] : plot.full, w = S.stats.width;
   return { lo, hi, points: Math.min(1e6, Math.max(2000, Math.ceil((hi - lo) / w * 5) + 1)) };
 }
 function toggleMenu(open) {
   if (open) {
     const note = (k, n) => { $('export-menu').querySelector(`[data-export=${k}] small`).textContent = n.toLocaleString('en'); };
     for (const k of ['view', 'full']) note(k, exportRange(k).points);
-    note('lines', S.stats.n_lines); note('assignments', S.assignments.length);
+    note('lines', S.stats.n_lines); note('assignments', S.bands.reduce((n, b) => n + b.assigned, 0));
   }
   $('export-menu').hidden = !open;
   $('export').setAttribute('aria-expanded', open);

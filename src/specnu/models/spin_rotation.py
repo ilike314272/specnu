@@ -26,10 +26,10 @@ import scipy.sparse as sp
 from ..core.blas import one_thread
 from ..core.blocks import real_csr, solve_blocks, strengths
 from ..core.types import Levels
-from .asymmetric_top import _SQ2, AsymmetricTop, _cg_matrix, _diag, _off
+from .asymmetric_top import _SQ2, QUARTIC, SEXTIC, _cg_matrix, _diag, _off
 from .base import Constant
 
-_ROT = len(AsymmetricTop.constants)
+_ROT = len(QUARTIC)
 EAA, EBB, ECC, EAB = range(_ROT, _ROT + 4)
 
 
@@ -39,7 +39,7 @@ def _elements(N, c):
     start = {N: N, N - 1: 3 * N}                            # position of K = 0
     out = []
     for n, g in ((N, -0.5 / N), (N - 1, 0.5 / N)):
-        eff = np.array(c[:_ROT], float)
+        eff = np.concatenate([c[:_ROT], c[EAB + 1:]])
         eff[:3] += g * np.asarray(c[EAA:EAB])
         K = np.arange(-n, n + 1)
         i = start[n] + K
@@ -88,7 +88,7 @@ class _Basis:
                                (self.size, n))
         # Every signed |K> belongs to at most one function here, so elements move one by one:
         # H_wang.flat[at] += factor * values[use].
-        row, col, _ = _elements(N, np.zeros(_ROT + 4))
+        row, col, _ = _elements(N, np.zeros(len(SpinRotation.constants)))
         place, amount = np.full(self.size, -1), np.zeros(self.size)
         coo = self.U.tocoo()
         place[coo.row] = coo.col
@@ -177,12 +177,12 @@ class SpinRotation:
     qn_names = ("N", "Ka", "Kc", "2J")
     spin_classes = ("Ka even, Kc even", "Ka even, Kc odd", "Ka odd, Kc even", "Ka odd, Kc odd")
 
-    constants = AsymmetricTop.constants + (
+    constants = QUARTIC + (
         Constant("eaa", 0.0, "Spin-rotation, a axis"),
         Constant("ebb", 0.0, "Spin-rotation, b axis"),
         Constant("ecc", 0.0, "Spin-rotation, c axis"),
         Constant("eab", 0.0, "Spin-rotation, (eps_ab + eps_ba)/2"),
-    )
+    ) + SEXTIC
 
     @one_thread()
     def levels(self, constants, jmax):

@@ -15,8 +15,8 @@ class Constant:
     default: float              # cm-1
     help: str = ""
     excited: float | None = None    # default for the excited state, if different
-    kind: str = "energy"        # "energy" follows the units; "number" and "count" (an integer
-    lo: float = -1e30           # from lo to hi) do not, and cannot be fitted
+    kind: str = "energy"        # "energy" follows the units; "dipole", in debye, does not and can only
+    lo: float = -1e30           # be fitted to a whole spectrum; "count", an integer from lo to hi, never
     hi: float = 1e30
 
 

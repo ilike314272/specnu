@@ -64,8 +64,9 @@ r.solutions                                 # all solutions found, with their pr
 s.accept()
 ```
 
-The states are `ground`, `excited`, `te` (name `te`) and `params` (`temperature`, `doppler`, `lorentz`,
-`mu_a`, `mu_b`, `mu_c`). Without bounds, those of `s.profile_bounds()` are used. Other arguments:
+The states are `ground`, `excited`, `te` (name `te`), `params` (every parameter except `jmax` and `cutoff`)
+and, with several bands, `band` (`weight`, `energy`). A third item names another band than the selected one:
+`("te", "te", "b2")`. Without bounds, those of `s.profile_bounds()` are used. Other arguments:
 `loss="wasserstein"`, `lo=` and `hi=` for a part of the spectrum, `trials=` for a longer search, `live=`
 for a finer error estimate, and `progress=` and `cancel=` for long runs. The same seed gives the same
 result on the same computer.
@@ -77,11 +78,32 @@ from specnu.core.transport import sinkhorn, wasserstein
 sinkhorn(a, b, dx, blur=0.5)                # blur and dx in the same units
 ```
 
+## Several bands
+
+```python
+s = specnu.Session("linear-singlet")        # the first band has the id "b1"
+hot = s.add_band("hot band")                # a copy, which is now selected; returns "b2"
+s.update({"te": 22498.2, "band": {"energy": 63.4, "share": {"excited": "b1"}}})
+
+s.select_band("b1")                         # update, assign, ... work on the selected band
+s.switch_band(hot, False)                   # leave it out
+s.remove_band(hot)
+
+s.band_list()                               # id, title, model and more of every band
+lines = s.spectrum()                        # all bands: freq, intensity, band, index
+s.simulate()                                # only the selected band: levels and lines
+```
+
+`band` takes `name`, `on`, `weight`, `energy`, `species` and `share`. Fits use all bands that are on, and
+`s.varied()` lists what they vary.
+
 ## Assign automatically
 
 ```python
 r = s.auto_assign()                         # or tolerance=0.2, in the session's units
 r.found, r.expected, r.chance               # 29 of 29 lines have a peak, 0 would by chance
+r.params                                    # the fitted constants
+r.fit                                       # the fit to the lines, or None if too few stand alone
 s.accept()                                  # adds the lines and takes over the fitted constants
 ```
 

@@ -9,8 +9,8 @@ from specnu.models import get_model
 from specnu.models.asymmetric_top import _cg
 
 m = get_model("asymmetric-top")
-RIGID = np.array([5.65586966, 1.45190753, 1.15664490, 0, 0, 0, 0, 0])
-FULL = np.array([5.1, 1.4, 1.1, 1e-5, -3e-5, 2e-4, 2e-6, 4e-5])
+RIGID = np.array([5.65586966, 1.45190753, 1.15664490] + [0] * 12)
+FULL = np.array([5.1, 1.4, 1.1, 1e-5, -3e-5, 2e-4, 2e-6, 4e-5, 3e-9, -2e-8, 5e-8, 4e-7, 1e-9, 2e-8, 3e-7])
 
 
 def dense(J, c):
@@ -22,9 +22,10 @@ def dense(J, c):
     I, x = np.eye(2 * J + 1), J * (J + 1)
     P = Jp @ Jp + Jp.T @ Jp.T
     Z2 = Jz @ Jz
-    D = c[6] * x * I + c[7] * Z2
+    D = (c[6] - c[12] * x) * x * I + (c[7] - c[13] * x) * Z2 - c[14] * Z2 @ Z2
     return (c[0] * Z2 + c[1] * Jx @ Jx + c[2] * Jy @ Jy - c[3] * x * x * I - c[4] * x * Z2
-            - c[5] * Z2 @ Z2 - 0.5 * (D @ P + P @ D)).real
+            - c[5] * Z2 @ Z2 + c[8] * x ** 3 * I + c[9] * x * x * Z2 + c[10] * x * Z2 @ Z2
+            + c[11] * Z2 @ Z2 @ Z2 - 0.5 * (D @ P + P @ D)).real
 
 
 class Core(unittest.TestCase):
@@ -53,7 +54,7 @@ class Core(unittest.TestCase):
             assert (np.diff(lv.energy[J * J:(J + 1) ** 2]) > 0).all()
 
     def test_symmetric_top_limits(self):
-        lv = m.levels([5, 1.2, 1.2, 0, 0, 0, 0, 0], 10)
+        lv = m.levels([5, 1.2, 1.2] + [0] * 12, 10)
         J, Ka = lv.qn[:, 0], lv.qn[:, 1]
         np.testing.assert_allclose(lv.energy, 1.2 * J * (J + 1) + 3.8 * Ka ** 2, atol=1e-11)
 
@@ -62,9 +63,9 @@ class Core(unittest.TestCase):
         idx = np.arange(len(lv))
         d = m.derivatives(lv, idx)
         np.testing.assert_allclose(d @ FULL, lv.energy, rtol=1e-10, atol=1e-10)   # H is linear in C
-        for k in range(8):
-            h = np.zeros(8)
-            h[k] = 1e-5 if k < 3 else 1e-9
+        for k in range(15):
+            h = np.zeros(15)
+            h[k] = 1e-5 if k < 3 else 1e-9 if k < 8 else 1e-11
             num = (m.levels(FULL + h, 9).energy - m.levels(FULL - h, 9).energy) / (2 * h[k])
             np.testing.assert_allclose(d[:, k], num, rtol=1e-4, atol=1e-3 * abs(num).max())
 
@@ -102,7 +103,7 @@ class Core(unittest.TestCase):
 
     def test_co_like_intensity(self):
         """HITRAN: CO J=1-0, 3.845033 cm-1, S(296 K) = 3.30e-24 cm/molecule (12C16O, 98.65%)."""
-        lv = m.levels([2e3, 1.92253, 1.92253, 6.1e-6, 0, 0, 0, 0], 60)
+        lv = m.levels([2e3, 1.92253, 1.92253, 6.1e-6] + [0] * 11, 60)
         L = line_list(m, lv, lv, origin=0, temperature=296, dipole=(0.1098, 0, 0), units="cm-1",
                       cutoff=0)
         i = np.flatnonzero((lv.qn[L.lower] == [0, 0, 0]).all(1))[0]
@@ -155,7 +156,7 @@ class BlasTests(unittest.TestCase):
         code = ("import numpy as np, sys; sys.path.insert(0, sys.argv[1])\n"
                 "from specnu.core import blas; from specnu.models import get_model\n"
                 "n = [get() for get, _ in blas._libraries()]; m = get_model('spin-rotation')\n"
-                "c = np.array([5.6, 1.9, 1.1] + [1e-5] * 5 + [-.2, -1.4, .1, .3])\n"
+                "c = np.array([5.6, 1.9, 1.1] + [1e-5] * 5 + [-.2, -1.4, .1, .3] + [0] * 7)\n"
                 "for i in range(60): m.levels(c, 12)\n"
                 "assert n == [get() for get, _ in blas._libraries()]")
         src = str(Path(__file__).parents[1] / "src")

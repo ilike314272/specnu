@@ -105,9 +105,10 @@ One task per model, in the order of 02 section 6 or as the user decides (Q1).
 - [x] **T5.2** `asymmetric-multiplet`, `linear-multiplet`, `symmetric-top-e`, and opening old Methoxy and
   triplet files. Tests: `tests/test_multiplets.py`.
 - [x] **T5.3** Nuclear-spin weights and level tracking. Tests: `tests/test_tracking.py`.
-- [ ] **T5.x** Port `<model>`: multistate and singlet linear molecules, All Methoxy.
-  *Accept:* source version confirmed with the user; model suite passes; known physics doubts
-  recorded in the docstring; `.svw` sizes added to its metadata.
+- [x] **T5.4** `linear-singlet`, sextic constants, the Jahn-Teller terms of All Methoxy and Asym.Rotor&JT, and
+  opening all old files except SOCJT. Tests: `tests/test_legacy.py`.
+- [x] **T5.5** Several bands, line widths that depend on J, saturation, J max limited by memory
+  (`core/limits.py`). Tests: `tests/test_bands.py`.
 
 ## Phase 6: contour fits and release
 

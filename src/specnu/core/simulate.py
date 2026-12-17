@@ -101,6 +101,43 @@ def _numpy_lines(model, lower, upper, dipole, weight, origin, kt, cutoff):
     return *(np.concatenate(c) for c in zip(*parts)), best
 
 
+def log_partition(lower: Levels, temperature: float, units: str, spin=None) -> float:
+    """Logarithm of sum g (2J + 1) exp(-E/kT). E counts from the zero of the Hamiltonian."""
+    kt, e0 = U.kt(temperature, units), lower.energy.min()
+    w = (2 * lower.J + 1) * np.exp(-(lower.energy - e0) / kt)
+    total = float((w if spin is None else w * spin).sum())
+    return float(np.log(total) - e0 / kt) if total > 0 else -np.inf
+
+
+def line_shapes(lines: LineList, lower: Levels, upper: Levels, *, temperature: float, units: str,
+                lorentz: float, lorentz_j=0.0, lorentz_jj=0.0, saturation=0.0, spin=None):
+    """(intensities, Lorentz half widths) of the lines. The width is one number if all are alike.
+
+    The width before saturation is lorentz + lorentz_j J' + lorentz_jj J'(J' + 1) with the J' of the
+    upper level, at least 0. `saturation` is the parameter G = I/I_sat of a line whose strength is
+    1 D^2 per M component of the lower level, and G grows with the strength. In the steady state of a
+    two-level system the peak drops by 1 + G and the width grows by sqrt(1 + G): the area, which is
+    the intensity here, drops by sqrt(1 + G). Between Doppler-broadened lines only the area changes.
+    """
+    intensity = lines.intensity
+    if not (lorentz_j or lorentz_jj or saturation):
+        return intensity, lorentz
+    J = upper.J[lines.upper]
+    width = np.maximum(lorentz + lorentz_j * J + lorentz_jj * J * (J + 1.0), 0.0)
+    if saturation and len(lines):
+        kt, e0 = U.kt(temperature, units), lower.energy.min()
+        g, E = 2 * lower.J[lines.lower] + 1.0, lower.energy[lines.lower]
+        log_q = log_partition(lower, temperature, units, spin) + e0 / kt
+        pumped = (U.LINE_STRENGTH / U.PER_WAVENUMBER[units] * np.exp(-(E - e0) / kt - log_q) * g * lines.freq
+                  * -np.expm1(-lines.freq / kt))
+        if spin is not None:
+            pumped = pumped * spin[lines.lower]
+        power = np.sqrt(1 + saturation * intensity / pumped)
+        intensity, width = intensity / power, width * power
+    # a width of exactly 0 would make a line without Doppler width infinitely high
+    return intensity, np.maximum(width, 1e-3 * width.max(initial=0.0))
+
+
 def truncation(lower: Levels, temperature: float, units: str, spin=1.0) -> float:
     """Fraction of the population in the highest J block: a check that J max is enough."""
     w = spin * (2 * lower.J + 1) * np.exp(-(lower.energy - lower.energy.min()) / U.kt(temperature, units))

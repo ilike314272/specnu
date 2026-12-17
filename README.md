@@ -42,6 +42,8 @@ Then follow the [five-minute tutorial](docs/guide.md).
 - **Simulate** asymmetric tops, radicals, triplets and higher spins, two coupled electronic states,
   degenerate states of symmetric tops such as methoxy, and linear molecules. The plot follows as you
   change a constant.
+- **Combine several bands** in one spectrum: hot bands, isotopologues, or bands that share a state. One
+  fit uses the lines of all of them.
 - **Fit the whole spectrum** without assigning a line. You give search bounds; specnu compares
   thousands of spectra, then tells you the constants with their errors.
 - **Assign automatically.** specnu matches lines to peaks and says how convincing the result is.
@@ -72,6 +74,6 @@ Then follow the [five-minute tutorial](docs/guide.md).
   run `python -m specnu.native.build` once. It needs a CPU with AVX2 and FMA. Without it specnu
   uses numpy, with the same results.
 - specnu does not use the graphics card.
-- Most old SpecView files open, but not those of every model. See
+- Old SpecView files open for every model except SOCJT. See
   [Models](docs/models.md#old-specview-models).
 - To run the tests: `python -m unittest`. To measure the speed: `python -m specnu.bench`

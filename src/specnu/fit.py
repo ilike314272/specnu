@@ -11,6 +11,7 @@ away as they would in a plain matrix inversion.
 """
 from __future__ import annotations
 
+import dataclasses
 import math
 from dataclasses import dataclass, field
 
@@ -18,7 +19,8 @@ import numpy as np
 
 from .core.blas import one_thread
 from .core.tracking import follow
-from .session import MAX_JMAX, STATES, InputError
+from .core.limits import MAX_JMAX
+from .session import STATES, Band, InputError, owner
 
 MAX_ITERATIONS = 100
 #: Scaled singular values below this fraction of the largest count as zero.
@@ -52,7 +54,9 @@ class FitResult:
     are the rows of `covariance` and `correlation`. `error` is one standard deviation, scaled
     by `sigma`. For a constant that the lines do not determine, `error` is None and its rows
     and columns are NaN (null in :meth:`to_dict`); its value is then only one of many that
-    fit equally well. `residuals` maps assignment ids to observed - calculated.
+    fit equally well. `residuals` maps assignment ids to observed - calculated. With several
+    bands, parameters of the others also have a `band`, and the ids of their assignments are
+    (band, id).
 
     ``chisq = sum(w r^2)``, ``sigma = sqrt(chisq / (n_lines - n_params))`` and `rms` is the
     unweighted root mean square residual. `converged` is True only if a full
@@ -78,19 +82,28 @@ class FitResult:
     def to_dict(self) -> dict:
         def table(a):
             return [[v if math.isfinite(v) else None for v in row] for row in a.tolist()]
+
+        def mine(d):
+            return {k: v for k, v in d.items() if not isinstance(k, tuple)}
+        others = {}
+        for what in ("residuals", "relabel"):
+            for k, v in getattr(self, what).items():
+                if isinstance(k, tuple):
+                    others.setdefault(k[0], {"residuals": {}, "relabel": {}})[what][k[1]] = v
         return {"params": [dict(p) for p in self.params], "covariance": table(self.covariance),
-                "correlation": table(self.correlation), "residuals": dict(self.residuals),
+                "correlation": table(self.correlation), "residuals": mine(self.residuals),
                 "chisq": self.chisq, "rms": self.rms, "sigma": self.sigma,
                 "n_lines": self.n_lines, "n_params": self.n_params,
                 "converged": self.converged, "message": self.message,
-                "warnings": list(self.warnings), "relabel": dict(self.relabel)}
+                "warnings": list(self.warnings), "relabel": mine(self.relabel),
+                "bands": others}
 
     def summary(self) -> str:
         """Plain ASCII report. Errors have two significant digits, values match them."""
         rows = [("Constant", "Value", "Error (1 sigma)", "Change")]
         for p in self.params:
             value, error = _rounded(p["value"], p["error"])
-            rows.append((_label(p["state"], p["name"]), value, error,
+            rows.append((_label(p["state"], p["name"], p.get("band_name")), value, error,
                          f"{p['value'] - p['start']:+.3g}"))
         w = [max(len(r[i]) for r in rows) for i in range(4)]
         out = ["Line position fit", self.message, ""]
@@ -106,8 +119,8 @@ class FitResult:
         return "\n".join(out).encode("ascii", "replace").decode("ascii") + "\n"
 
 
-def _label(state, name):
-    return "Te" if state == "te" else f"{state} {name}"
+def _label(state, name, band=None):
+    return ("Te" if state == "te" else f"{state} {name}") + (f" of {band}" if band else "")
 
 
 def _rounded(value, error):
@@ -136,35 +149,16 @@ def _real(value, what):
     return value
 
 
-class _Problem:
-    """Validated input, and calculated frequencies with their derivatives."""
+class _Lines:
+    """The assigned lines of one band: calculated frequencies with their derivatives."""
 
-    def __init__(self, model, mode, te, constants, vary, assignments, tracking):
-        if mode not in ("electronic", "rotational"):
-            raise InputError("Mode must be electronic or rotational.", "mode")
-        self.model, rot = model, mode == "rotational"
-        if tracking not in ("auto", "overlap", "label"):
-            raise InputError("Tracking must be auto, overlap or label.", "tracking")
+    def __init__(self, band, rot, vary, tracking):
+        self.model, self.vary = band.model, vary
+        model, constants, te, assignments = band.model, band.constants, band.te, band.assignments
         self.tracking = tracking == "overlap" or (
             tracking == "auto" and not getattr(model, "exact_labels", False))
         names = [c.name for c in model.constants]
-
-        self.vary = list(dict.fromkeys((str(s), str(n)) for s, n in vary))
-        if not self.vary:
-            raise InputError("Tick at least one constant to fit.", "fit")
-        for state, name in self.vary:
-            if (state, name) != ("te", "te") and (state not in STATES or name not in names):
-                raise InputError(f"Unknown constant {state} {name}.", "fit")
-            if any(c.name == name and c.kind != "energy" for c in model.constants):
-                raise InputError(f"{name} cannot be fitted.", "fit")
-            if rot and state != "ground":
-                raise InputError(f"{_label(state, name)} does not affect a rotational spectrum, "
-                                 "so it cannot be fitted.", "fit")
         n, p = len(assignments), len(self.vary)
-        if n <= p:
-            raise InputError(f"{p} constants need at least {p + 1} assigned lines; "
-                             f"there {'is' if n == 1 else 'are'} {n}.", "fit")
-
         self.constants = {}
         for state in STATES[:1] if rot else STATES:
             c = np.array([_real(v, f"Each {state} constant") for v in constants[state]])
@@ -299,6 +293,86 @@ class _Problem:
         return out
 
 
+class _Problem:
+    """Validated input. All bands together, with one vector of parameters."""
+
+    def __init__(self, bands, mode, vary, tracking):
+        if mode not in ("electronic", "rotational"):
+            raise InputError("Mode must be electronic or rotational.", "mode")
+        if tracking not in ("auto", "overlap", "label"):
+            raise InputError("Tracking must be auto, overlap or label.", "tracking")
+        rot, main = mode == "rotational", bands[0].id
+        by_id = {b.id: b for b in bands}
+        self.vary = []
+        for state, name, *other in vary:
+            b = by_id.get(str(other[0]) if other else main)
+            if b is None:
+                raise InputError("A constant belongs to a band that takes no part in the fit.", "fit")
+            kinds = {c.name: c.kind for c in b.model.constants}
+            if (state, name) != ("te", "te"):
+                if state not in STATES or name not in kinds:
+                    raise InputError(f"Unknown constant {state} {name}.", "fit")
+                if kinds[name] == "dipole":
+                    raise InputError(f"{name} does not move lines. Use a profile fit for it.", "fit")
+                if kinds[name] != "energy":
+                    raise InputError(f"{name} cannot be fitted.", "fit")
+            if rot and state != "ground":
+                raise InputError(f"{_label(state, name)} does not affect a rotational spectrum, "
+                                 "so it cannot be fitted.", "fit")
+            self.vary.append((str(state), str(name), owner(bands, b, state)))
+        self.vary = list(dict.fromkeys(self.vary))
+        if not self.vary:
+            raise InputError("Tick at least one constant to fit.", "fit")
+        n, p = sum(len(b.assignments) for b in bands), len(self.vary)
+        if n <= p:
+            raise InputError(f"{p} constants need at least {p + 1} assigned lines; "
+                             f"there {'is' if n == 1 else 'are'} {n}.", "fit")
+        self.start, self.names = np.empty(p), []
+        for k, (state, name, bid) in enumerate(self.vary):
+            b = by_id[bid]
+            self.start[k] = _real(b.te, "Te") if state == "te" else _real(
+                b.constants[state][[c.name for c in b.model.constants].index(name)], f"Each {state} constant")
+            self.names.append(b.name if bid != main else None)
+        self.parts, self.ids, self.typical = [], [], np.zeros(p)
+        for b in bands:
+            if not b.assignments:
+                continue
+            at = [k for k, (s, _, bid) in enumerate(self.vary) if owner(bands, b, s) == bid]
+            q = _Lines(b, rot, [self.vary[k][:2] for k in at], tracking)
+            self.parts.append((q, at))
+            self.ids += q.ids if b.id == main else [(b.id, i) for i in q.ids]
+            self.typical[at] = np.maximum(self.typical[at], q.typical)
+        self.root_w = np.concatenate([q.root_w for q, _ in self.parts])
+        self.noise = math.sqrt(sum(q.noise ** 2 for q, _ in self.parts))
+
+    @property
+    def kept(self):
+        return [np.concatenate([q.kept[k] for q, _ in self.parts]) for k in (0, 1)]
+
+    def moved_to(self, p):
+        for q, at in self.parts:
+            q.moved_to(p[at])
+
+    def labels(self):
+        both = [q.labels() for q, _ in self.parts]
+        return [sum((b[k] for b in both), []) for k in (0, 1)]
+
+    def residuals(self, p):
+        out = []
+        for q, at in self.parts:
+            out.append(q.residuals(p[at]))
+            if out[-1] is None:
+                return None
+        return np.concatenate(out)
+
+    def jacobian(self, p):
+        out, i = np.zeros((len(self.ids), len(p))), 0
+        for q, at in self.parts:
+            out[i:i + len(q.ids), at] = q.jacobian(p[at])
+            i += len(q.ids)
+        return out
+
+
 class _Linear:
     """Scaled singular value decomposition of the weighted Jacobian at one point."""
 
@@ -321,14 +395,18 @@ class _Linear:
 
 
 @one_thread()
-def fit_lines(model, *, mode, te, constants, vary, assignments, tracking="auto", progress=None,
-              cancel=None) -> FitResult:
+def fit_lines(model, *, mode, te, constants, vary, assignments, bands=(), tracking="auto",
+              progress=None, cancel=None) -> FitResult:
     """Fit the constants in `vary` to the assigned lines. The arguments are not modified.
 
     `vary` lists ``(state, name)``, with ``("te", "te")`` for the origin. Each assignment has
     `id`, `lower`, `upper`, `observed` and an optional `weight`, which multiplies the squared
     residual. Every assignment passed is used; a blend assigned to several transitions counts
     once per transition unless its weights are lowered.
+
+    `bands` fits several bands at once. It holds :class:`specnu.session.Band` objects, and the first
+    of them stands for the model, constants and assignments given here. Constants of the others are
+    named ``(state, name, band id)`` in `vary`. A state that bands share is fitted once.
 
     `tracking` says what keeps a line with its levels while the constants change: "label", their
     quantum numbers; "overlap", their eigenvectors; "auto", the overlap unless the model says
@@ -346,7 +424,11 @@ def fit_lines(model, *, mode, te, constants, vary, assignments, tracking="auto",
             raise FitCancelled
 
     check()
-    prob = _Problem(model, mode, te, constants, vary, assignments, tracking)
+    first = Band(bands[0].id if bands else "", "", model, te, constants, {}, {}, list(assignments),
+                 share=bands[0].share if bands else {})
+    others = [dataclasses.replace(b, assignments=[a for a in b.assignments if a.get("active", True)])
+              for b in bands[1:]]
+    prob = _Problem([first, *others], mode, vary, tracking)
     before = prob.labels()
     p = prob.start.copy()
     raw = prob.residuals(p)
@@ -402,7 +484,7 @@ def fit_lines(model, *, mode, te, constants, vary, assignments, tracking="auto",
 
 def _result(prob, p, raw, chisq, lin, iteration, converged):
     n, k = len(raw), len(p)
-    labels = [_label(*v) for v in prob.vary]
+    labels = [_label(s, name, band) for (s, name, _), band in zip(prob.vary, prob.names)]
     sigma = math.sqrt(chisq / (n - k))
     # A constant is determined only if it takes no part in the null space. A constant
     # without any effect is a null vector by itself.
@@ -417,7 +499,9 @@ def _result(prob, p, raw, chisq, lin, iteration, converged):
         m[unknown] = m[:, unknown] = np.nan
     params = [{"state": s, "name": name, "start": float(a), "value": float(b),
                "error": None if u else float(math.sqrt(c))}
-              for (s, name), a, b, c, u in zip(prob.vary, prob.start, p, np.diag(cov), unknown)]
+              | ({} if band is None else {"band": bid, "band_name": band})
+              for (s, name, bid), band, a, b, c, u in zip(prob.vary, prob.names, prob.start, p,
+                                                          np.diag(cov), unknown)]
 
     warn = []
     silent = lin.leverage < _NO_EFFECT

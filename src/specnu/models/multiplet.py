@@ -17,13 +17,16 @@ functions |x>, |y> point along b and c. L = [[0, -i], [i, 0]], Z = diag(1, -1) a
 act on them, {P, Q} = PQ + QP, and
 
     H = A N_a^2 + B (N_b^2 + N_c^2) - DN N^4 - DNK N^2 N_a^2 - DK N_a^4
+        + HN N^6 + HNK N^4 N_a^2 + HKN N^2 N_a^4 + HK N_a^6
         + eaa N_a S_a + ebc (N_b S_b + N_c S_c) + L (Aso S_a - 2 Azt N_a + eta N_a N^2)
         + h1 [Z (N_b^2 - N_c^2) + X {N_b, N_c}] + h2 [Z {N_a, N_b} - X {N_a, N_c}]
         + e1 [Z (N_b S_b - N_c S_c) + X (N_b S_c + N_c S_b)]
         + e2a [Z N_a S_b - X N_a S_c] + e2b [Z N_b S_a - X N_c S_a] + L (etaK N_a^3 + aD N_a^2 S_a)
+        + {h1N N^2 + h1K N_a^2, [h1 term]}/2 + {h2N N^2 + h2K N_a^2, [h2 term]}/2
+        + h4 [Z (P + P+)/2 + i X (P - P+)/2],   P = (N_b + i N_c)^4
 
-(products symmetrised). h1, h2, e1, e2a and e2b are all the terms of second order that Jahn-Teller and spin-orbit coupling
-allow between the two components. They commute with C3, so G = L - N_a is conserved modulo 3: levels
+(products symmetrised; [h1 term] is the bracket after h1). h1, h2, e1, e2a and e2b are all the terms of second
+order that Jahn-Teller and spin-orbit coupling allow between the two components. They commute with C3, so G = L - N_a is conserved modulo 3: levels
 with G = 0 are of A1 or A2 symmetry, the others come in pairs of E symmetry.
 """
 from __future__ import annotations
@@ -36,7 +39,7 @@ import scipy.sparse as sp
 from ..core.blas import one_thread
 from ..core.blocks import real_csr, solve_blocks, strengths
 from ..core.types import Levels
-from .asymmetric_top import AsymmetricTop, _cg
+from .asymmetric_top import QUARTIC, SEXTIC, _cg
 from .base import Constant
 from .doublet import (ELECTRONIC, _EPS, _OperatorModel, _Pattern, _angular, _clean, _dipole, _electronic,
                       _in_real_basis, _ranks, _real_basis, _spin_rotation_constants, _terms)
@@ -53,10 +56,10 @@ class AsymmetricMultiplet(_OperatorModel):
     name = "asymmetric-multiplet"
     title = "Asymmetric top, any spin"
     qn_names = ("N", "Ka", "Kc", "2J")
-    constants = (_MULT,) + AsymmetricTop.constants + _spin_rotation_constants() + (
+    constants = (_MULT,) + QUARTIC + _spin_rotation_constants() + (
         Constant("Dss", 0.0, "Spin-spin coupling (zero-field splitting) D, axis a"),
         Constant("Ess", 0.0, "Spin-spin coupling (zero-field splitting) E, axes b and c"),
-    )
+    ) + SEXTIC
 
     @staticmethod
     @lru_cache(512)
@@ -305,7 +308,12 @@ class SymmetricTopE(_OperatorModel):
         Constant("ebc", 0.0, "Spin-rotation, across: eps_bb = eps_cc"),
         Constant("Aso", -60.0, "Spin-orbit coupling, a zeta_e d", excited=0.0),
         Constant("Azt", 1.7, "Coriolis coupling, A zeta_t", excited=0.0),
-    ) + ELECTRONIC
+    ) + ELECTRONIC + (
+        Constant("HN", 0.0, "Sextic distortion, Phi_N"),
+        Constant("HNK", 0.0, "Sextic distortion, Phi_NK"),
+        Constant("HKN", 0.0, "Sextic distortion, Phi_KN"),
+        Constant("HK", 0.0, "Sextic distortion, Phi_K"),
+    )
 
     @staticmethod
     @lru_cache(512)
@@ -318,6 +326,7 @@ class SymmetricTopE(_OperatorModel):
             return 0.5 * (p @ q + q @ p)
         a2 = N[0] @ N[0]
         plain = {"A": a2, "B": n2 - a2, "DN": -n2 @ n2, "DNK": -n2 @ a2, "DK": -a2 @ a2,
+                 "HN": n2 @ n2 @ n2, "HNK": n2 @ n2 @ a2, "HKN": n2 @ a2 @ a2, "HK": a2 @ a2 @ a2,
                  "eaa": both(N[0], S[0]), "ebc": both(N[1], S[1]) + both(N[2], S[2])}
         size = 2 * J2 + 2
         one = np.eye(2) if orbital else np.eye(1)

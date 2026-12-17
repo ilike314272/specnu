@@ -84,7 +84,7 @@ class Api(ServerCase):
     def test_state_document(self):
         d = self.c.call("GET", "/api/state")
         assert set(d) == {"revision", "can_undo", "can_redo", "state", "model", "models",
-                          "param_limits", "datasets", "assignments", "stats", "fit"}
+                          "param_limits", "bands", "datasets", "assignments", "stats", "fit"}
         assert "assignments" not in d["state"]
         assert d["model"]["qn_names"] == ["J", "Ka", "Kc"]
         assert d["models"][0] == {"name": "asymmetric-top", "title": d["model"]["title"]}
@@ -93,6 +93,38 @@ class Api(ServerCase):
         s = d["stats"]
         assert s["n_lines"] > 0 and s["rms"] is None
         assert s["full_lo"] < s["freq_min"] < s["freq_max"] < s["full_hi"]
+
+    def test_bands(self):
+        call, post = self.c.call, "POST"
+        first = call("GET", "/api/state")
+        d = call(post, "/api/bands", {"name": "hot"})
+        assert [b["title"] for b in d["bands"]] == ["Band 1", "hot"] and d["state"]["band"]["id"] == "b2"
+        assert d["stats"]["n_lines"] == 2 * first["stats"]["n_lines"]
+        call(post, "/api/update", {"te": 22600.0, "band": {"share": {"ground": "b1"}}})
+        mark = call("GET", "/api/state")["fit"]
+        d = call(post, "/api/band/b1", {"select": True})
+        assert d["fit"]["inputs"] == mark["inputs"]             # looking at another band changes no fit
+        assert d["bands"][0]["share"]["ground"] == ["b2"]
+        s = d["stats"]
+        v = call("GET", f"/api/view?lo={s['full_lo']}&hi={s['full_hi']}")
+        assert {x.rsplit(", ", 1)[1] for x in v["lines"]["label"]} == {"Band 1", "hot"}
+        # a line of the other band: assigning it selects that band
+        line = next(x for x in call("GET", "/api/near?freq=22600&tol=20")["lines"] if x["band"] == "b2")
+        d = call(post, "/api/assign", {k: line[k] for k in ("lower", "upper", "band")} | {"observed": line["freq"]})
+        assert d["state"]["band"]["id"] == "b2" and [b["assigned"] for b in d["bands"]] == [0, 1]
+        assert d["fit"]["varied"] == [["te", "te", "b2"], ["te", "te", "b1"]]
+        r = call(post, "/api/fit/bounds", {"keys": [["te", "te", "b1"], ["band", "weight", "b2"]]})["bounds"]
+        assert r[0]["band"] == "b1" and r[0]["lo"] < 22500 < r[0]["hi"] and r[1]["lo"] < 1 < r[1]["hi"]
+        text = self.c.raw("GET", "/api/export/lines")[1]
+        rows = text.decode().splitlines()
+        assert rows[0].endswith(",band") and len(rows) == d["stats"]["n_lines"] + 1
+        text = self.c.raw("GET", "/api/export/assignments")[1]
+        assert text.decode().splitlines()[1].endswith(",hot")
+        d = call(post, "/api/band/b1", {"on": False})
+        assert d["stats"]["n_lines"] == first["stats"]["n_lines"]
+        assert len(call("DELETE", "/api/band/b1")["bands"]) == 1
+        assert self.c.error("DELETE", "/api/band/b2")["message"] == "This is the only band."
+        assert self.c.error(post, "/api/band/b9", {"select": True})["field"] == "band"
 
     def test_cache_endpoints(self):
         d = self.c.call("GET", "/api/cache")

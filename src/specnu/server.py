@@ -34,7 +34,7 @@ import numpy as np
 from . import cache, tables
 from .core.profile import hwhm
 from .models import get_model, list_models
-from .session import PARAMETERS, InputError, Session, SimulationError
+from .session import BAND_NUMBERS, PARAMETERS, InputError, Session, SimulationError
 
 WEB = Path(__file__).with_name("web")
 CONTENT_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
@@ -114,9 +114,15 @@ def snapshot(session: Session) -> Session:
         return snap
 
 
-def _full_range(state, lines, datasets):
+def _widths(state, lines):
+    """(smallest, largest) half width of the lines."""
     p = state["params"]
-    w = hwhm(p["doppler"], p["lorentz"])
+    w = np.ravel(p["lorentz"] if lines is None or not len(lines) else lines.lorentz)
+    return hwhm(p["doppler"], float(w.min())), hwhm(p["doppler"], float(w.max()))
+
+
+def _full_range(state, lines, datasets):
+    w = _widths(state, lines)[1]
     ends = [float(v) for x in [lines.freq if lines else ()] + [d.x for d in datasets] if len(x)
             for v in (x[0], x[-1])]
     if ends:
@@ -133,12 +139,16 @@ def state_document(session: Session) -> dict:
     with session._lock:
         state = session.state
         assignments = state.pop("assignments")
+        bands = session.band_list()
+        del state["bands"]
         model = session.model
         try:
             with _numeric():
-                result = session.simulate()
+                lines = session.spectrum()
                 assignments = session.assignments()
-            lines, warnings = result.lines, list(result.warnings)
+            title = {b["id"]: b["title"] for b in bands}
+            warnings = list(dict.fromkeys(f"{title[i]}: {w}" if len(bands) > 1 else w
+                                          for i, r in lines.results for w in r.warnings))
         except SimulationError as e:
             # The edit stands, so the page must still get the state or the user is stuck.
             lines, warnings, f = None, [str(e)], model.format_qn
@@ -157,7 +167,8 @@ def state_document(session: Session) -> dict:
                                     for c in model.constants],
                       "spin_classes": list(getattr(model, "spin_classes", ()))},
             "models": [{"name": k, "title": get_model(k).title} for k in list_models()],
-            "param_limits": {k: [v[1], v[2]] for k, v in PARAMETERS.items()},
+            "param_limits": {k: [v[1], v[2]] for k, v in (PARAMETERS | BAND_NUMBERS).items()},
+            "bands": bands,
             "datasets": [{"id": d.id, "name": d.name, "n": len(d.x),
                           "x_min": float(d.x[0]) if len(d.x) else None,
                           "x_max": float(d.x[-1]) if len(d.x) else None,
@@ -167,10 +178,12 @@ def state_document(session: Session) -> dict:
                       "freq_min": float(lines.freq[0]) if n else None,
                       "freq_max": float(lines.freq[-1]) if n else None,
                       "max_intensity": float(lines.intensity.max()) if n else None,
-                      "full_lo": lo, "full_hi": hi,
+                      "full_lo": lo, "full_hi": hi, "width": _widths(state, lines)[0],
                       "rms": math.hypot(*res) / math.sqrt(len(res)) if res else None,
                       "warnings": warnings},
-            "fit": session.fit_readiness(),
+            "fit": session.fit_readiness() | {
+                "varied": [[*k, state["band"]["id"]][:3] for k in session.varied()],
+                "inputs": {"lines": session.fingerprint(True), "spectrum": session.fingerprint()}},
         }
 
 
@@ -198,29 +211,39 @@ def _with_neighbours(d, lo, hi, bins):
             for p, mid in ((d.x, x), (d.y, low), (d.y, high))]
 
 
+def _labels(session, lines, at) -> list[str]:
+    """Names of the lines `at` of a spectrum, with the band if there are several."""
+    bands = {b["id"]: b for b in session.band_list()}
+    out = np.empty(len(at), object)
+    for k, (bid, r) in enumerate(lines.results):
+        mine = np.flatnonzero(lines.band[at] == k)
+        i, f = lines.index[at[mine]], get_model(bands[bid]["model"]).format_qn
+        end = f", {bands[bid]['title']}" if len(bands) > 1 else ""
+        out[mine] = [f"{f(u)} <- {f(v)}{end}" for u, v in zip(
+            r.upper.qn[r.lines.upper[i]].tolist(), r.lower.qn[r.lines.lower[i]].tolist())]
+    return out.tolist()
+
+
 def view_document(session: Session, lo: float, hi: float, bins: int) -> dict:
     s = snapshot(session)
     with _numeric():
         low, high = s.trace(lo, hi, bins)
-    r, f = s.simulate(), s.model.format_qn
-    a, b = np.searchsorted(r.lines.freq, lo), np.searchsorted(r.lines.freq, hi, "right")
-    strength = r.lines.intensity[a:b]
+    r = s.spectrum()
+    a, b = np.searchsorted(r.freq, lo), np.searchsorted(r.freq, hi, "right")
+    strength = r.intensity[a:b]
     if len(strength) > MAX_LABELS:
         top = np.argpartition(-strength, MAX_LABELS)[:MAX_LABELS]
     else:
         top = np.arange(len(strength))
     top = a + top[np.argsort(-strength[top], kind="stable")]        # strongest first
-    upper = r.upper.qn[r.lines.upper[top]].tolist()
-    lower = r.lower.qn[r.lines.lower[top]].tolist()
     data = []
     for d in s.datasets:
         x, ymin, ymax = _with_neighbours(d, lo, hi, bins)
         data.append({"id": d.id, "x": x, "min": ymin, "max": ymax})
     return {"revision": s.revision, "lo": lo, "hi": hi, "bins": bins,
             "min": low.tolist(), "max": high.tolist(),
-            "lines": {"freq": r.lines.freq[top].tolist(),
-                      "intensity": r.lines.intensity[top].tolist(),
-                      "label": [f"{f(u)} <- {f(v)}" for u, v in zip(upper, lower)],
+            "lines": {"freq": r.freq[top].tolist(), "intensity": r.intensity[top].tolist(),
+                      "label": _labels(s, r, top),
                       "total": int(b - a)},
             "data": data}
 
@@ -258,28 +281,48 @@ def export(session: Session, kind: str, query: dict) -> Reply:
     if kind not in ("spectrum", "lines", "assignments"):
         raise HttpError(404, "There is no such export.", "kind")
     s = snapshot(session)
-    units, names = s.state["units"], s.model.qn_names
+    units, bands = s.state["units"], s.band_list()
+    names = list(dict.fromkeys(n for b in bands for n in get_model(b["model"]).qn_names))
     qn = [f"{side}_{n}" for side in ("upper", "lower") for n in names]
+    several = len(bands) > 1
+
+    def own(b, *levels):
+        """The quantum numbers of a band in the columns that all bands have together."""
+        at = [names.index(n) for n in get_model(b["model"]).qn_names]
+        out = []
+        for level in levels:
+            row = [""] * len(names)
+            for k, v in zip(at, level):
+                row[k] = v
+            out += row
+        return out
     if kind == "spectrum":
-        lo, hi = _range(query, *_full_range(s.state, s.simulate().lines, s.datasets))
+        lo, hi = _range(query, *_full_range(s.state, s.spectrum(), s.datasets))
         points = _integer(query, "points", 2000, 2, 4_000_000)
         with _numeric():
             x, y = s.profile(lo, hi, points)
         text = "".join(map("%.15g\t%.9g\n".__mod__, zip(x.tolist(), y.tolist())))
         return Reply(text.encode(), "text/plain; charset=utf-8", f"{title}-spectrum.txt")
     if kind == "lines":
-        r = s.simulate()
-        up, lo = r.upper.qn[r.lines.upper], r.lower.qn[r.lines.lower]
-        body = _csv([f"frequency_{units}", "intensity_cm_per_molecule", *qn,
-                     f"lower_energy_{units}"],
-                    zip(r.lines.freq.tolist(), r.lines.intensity.tolist(),
-                        *up.T.tolist(), *lo.T.tolist(),
-                        r.lower.energy[r.lines.lower].tolist()))
+        q, known = s.spectrum(), {b["id"]: b for b in bands}
+        parts = [(known[bid], r, r.upper.qn.tolist(), r.lower.qn.tolist()) for bid, r in q.results]
+
+        def rows():
+            for f, y, k, i in zip(q.freq.tolist(), q.intensity.tolist(), q.band.tolist(), q.index.tolist()):
+                b, r, upper, lower = parts[k]
+                u, v = r.lines.upper[i], r.lines.lower[i]
+                yield [f, y, *own(b, upper[u], lower[v]), float(r.lower.energy[v]),
+                       *([b["title"]] if several else [])]
+        body = _csv([f"frequency_{units}", "intensity_cm_per_molecule", *qn, f"lower_energy_{units}",
+                     *(["band"] if several else [])], rows())
     else:
+        rows = []
+        for b in bands:
+            s.select_band(b["id"])
+            rows += [[*own(b, a["upper"], a["lower"]), a["observed"], a["calc"], a["residual"], a["weight"],
+                      int(a["active"]), *([b["title"]] if several else [])] for a in s.assignments()]
         body = _csv([*qn, f"observed_{units}", f"calculated_{units}", f"residual_{units}",
-                     "weight", "active"],
-                    ([*a["upper"], *a["lower"], a["observed"], a["calc"], a["residual"],
-                      a["weight"], int(a["active"])] for a in s.assignments()))
+                     "weight", "active", *(["band"] if several else [])], rows)
     return Reply(body, "text/csv; charset=utf-8", f"{title}-{kind}.csv")
 
 
@@ -364,6 +407,29 @@ def _redo(q):
     return _state(q)
 
 
+def _add_band(q):
+    d = _object(q.body, "name")
+    q.session.add_band(d.get("name") or "")
+    return _state(q)
+
+
+def _edit_band(q):
+    """Select a band, or switch it on or off."""
+    d = _object(q.body, "select", "on")
+    if not all(type(v) is bool for v in d.values()):
+        raise InputError("Expected true or false.", "band")
+    if "on" in d:
+        q.session.switch_band(q.arg, d["on"])
+    if d.get("select"):
+        q.session.select_band(q.arg)
+    return _state(q)
+
+
+def _remove_band(q):
+    q.session.remove_band(q.arg)
+    return _state(q)
+
+
 def _view(q):
     return view_document(q.session, *_range(q.query),
                          _integer(q.query, "bins", 1500, 2, MAX_BINS))
@@ -392,7 +458,9 @@ def _near(q):
 
 
 def _assign(q):
-    d = _object(q.body, "lower", "upper", "observed", "snap")
+    d = _object(q.body, "lower", "upper", "observed", "snap", "band")
+    if d.get("band") is not None:
+        q.session.select_band(d["band"])
     n = len(q.session.model.qn_names)
     for k in ("lower", "upper"):
         v = d.get(k)
@@ -493,9 +561,12 @@ def _part(d) -> dict:
 def _bounds(q):
     d = _object(q.body, "keys")
     with _malformed():
-        keys = None if d.get("keys") is None else [(str(a), str(b)) for a, b in d["keys"]]
+        keys = None if d.get("keys") is None else [tuple(str(x) for x in k) for k in d["keys"]]
+        if keys is not None and not all(len(k) in (2, 3) for k in keys):
+            raise ValueError
         found = q.session.profile_bounds(keys)
-    return {"bounds": [{"state": s, "name": n, "lo": a, "hi": b} for (s, n), (a, b) in found.items()]}
+    return {"bounds": [{"state": k[0], "name": k[1], "lo": a, "hi": b} | ({"band": k[2]} if len(k) > 2 else {})
+                       for k, (a, b) in found.items()]}
 
 
 def _profile_fit(q):
@@ -506,7 +577,8 @@ def _profile_fit(q):
     bounds = {}
     for r in rows:
         key = str(r.get("state")), str(r.get("name"))
-        where = f"{key[0]}.{key[1]}"
+        key += () if r.get("band") is None else (str(r["band"]),)
+        where = ".".join(key)
         bounds[key] = _float(r.get("lo"), where), _float(r.get("hi"), where)
     seed = _integer(d, "seed", 0, 0, 2 ** 32 - 1)
     loss, part = d.get("loss", "sinkhorn"), _part(d)
@@ -598,6 +670,8 @@ ROUTES = {
     "update": {"POST": (_update, MAX_JSON)},
     "undo": {"POST": (_undo, MAX_JSON)},
     "redo": {"POST": (_redo, MAX_JSON)},
+    "bands": {"POST": (_add_band, MAX_JSON)},
+    "band/": {"POST": (_edit_band, MAX_JSON), "DELETE": (_remove_band, MAX_JSON)},
     "view": {"GET": (_view, 0)},
     "data": {"POST": (_add_data, MAX_FILE)},
     "data/": {"DELETE": (_remove_data, MAX_JSON)},

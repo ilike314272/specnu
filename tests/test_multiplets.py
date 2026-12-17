@@ -45,7 +45,7 @@ class Shared(unittest.TestCase):
         for k, q in enumerate(m.constants):
             if q.kind != "energy":
                 continue
-            h = 1e-6 * max(1, abs(c[k]))
+            h = 1e-6 * max(1, abs(c[k])) / max(1, np.abs(D[:, k]).max() / 100)
             e = [np.concatenate(list(by_j(m.levels(c + s * h * (np.arange(len(c)) == k), jmax)).values()))
                  for s in (1, -1)]
             J = np.round(2 * L.J).astype(int)
@@ -207,7 +207,8 @@ class Linear(Shared):
 class ElectronicE(Shared):
     C = dict(E=1, A=5.2, B=.93, DN=1e-6, DNK=2e-5, DK=3e-5, eaa=-1.3, ebc=-.05, Aso=-60, Azt=1.7,
              eta=1e-4)
-    JT = dict(h1=.05, h2=.09, e1=.04, e2a=-.07, e2b=.03, etaK=-2e-4, aD=3e-3)
+    JT = dict(h1=.05, h2=.09, e1=.04, e2a=-.07, e2b=.03, etaK=-2e-4, aD=3e-3,
+              h1N=1e-3, h2N=2e-3, h1K=-1e-3, h2K=1.5e-3, h4=2e-3, HN=1e-6, HNK=2e-5, HKN=3e-5, HK=4e-5)
 
     def test_without_jahn_teller_terms(self):
         m = get_model("coupled-states")

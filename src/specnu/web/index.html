@@ -42,8 +42,18 @@
     <div class="row">
       <label>Units <select id="units"><option value="cm-1">cm⁻¹</option><option value="MHz">MHz</option><option value="GHz">GHz</option></select></label>
       <label>Mode <select id="mode"><option value="electronic">Electronic</option><option value="rotational">Rotational</option></select></label>
-      <label id="model-label" hidden>Model <select id="model"></select></label>
     </div>
+    <div class="heading"><h2>Bands</h2><button id="add-band" title="Add a copy of the selected band: another band, a hot band or an isotopologue">Add band</button></div>
+    <ul id="bands" hidden></ul>
+    <div id="band" hidden>
+      <div class="grid">
+        <div class="wide"><label for="band-name">Name</label><input id="band-name" type="text" maxlength="80" autocomplete="off" spellcheck="false"></div>
+        <div><label for="share-ground" title="Bands with the same lower state, such as transitions to two excited states">Lower state</label><select id="share-ground" data-share="ground"></select></div>
+        <div class="excited"><label for="share-excited" title="Bands with the same upper state, such as a cold band and a hot band">Upper state</label><select id="share-excited" data-share="excited"></select></div>
+      </div>
+      <div id="band-numbers" class="grid"></div>
+    </div>
+    <div class="row"><label id="model-label" hidden>Model <select id="model"></select></label></div>
 
     <div class="heading"><h2>Constants <small id="const-unit"></small></h2><span class="hint">tick = fit</span></div>
     <table id="constants">
@@ -58,7 +68,10 @@
     </div>
 
     <h2>Parameters</h2>
-    <div id="params"></div>
+    <div id="params" class="grid"></div>
+    <div id="own-heading" hidden><h2>Parameters of this band</h2></div>
+    <div id="own-params" class="grid"></div>
+    <details id="more"><summary>Saturation and widths that depend on J</summary><div id="more-params" class="grid"></div></details>
 
     <div class="heading"><h2>Measured data</h2></div>
     <ul id="datasets"></ul>

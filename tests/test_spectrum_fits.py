@@ -118,6 +118,14 @@ class ProfileFit(unittest.TestCase):
         with self.assertRaises(InputError):
             specnu.Session("asymmetric-top").fit_profile()
 
+    def test_solution_in_a_corner_of_the_bounds(self):
+        s = measured()
+        bounds = {("excited", k): (v * 1.002, v * 1.01) for k, v in TRUE.items()} | {("te", "te"): (TE + 0.01, TE + 0.3)}
+        r = s.fit_profile(bounds, trials=2000, live=50)
+        assert any("ends at one of its bounds" in w for w in r.warnings)
+        assert all(np.isfinite(p["value"]) for p in r.params) and "Profile fit" in r.summary()
+        r.to_dict()
+
     def test_cancel(self):
         stop = threading.Event()
         with self.assertRaises(FitCancelled):
@@ -152,6 +160,29 @@ class Automatic(unittest.TestCase):
         assert (*strong["lower"], *strong["upper"]) not in new
         s.accept()
         assert len(s.state["assignments"]) == len(r.assignments) + 1
+
+    def test_crowded_spectrum(self):
+        """Broad lines, so that nearly every peak is a blend: the constants must not get worse."""
+        s = measured(noise=0.005)
+        x, _ = s.datasets[0].x, s.datasets[0].y
+        wide = {"doppler": 0.12, "lorentz": 0.06}
+        s.update({"params": wide, "te": TE, "constants": {"excited": TRUE}})
+        y = s.profile(x[0], x[-1], len(x))[1]
+        s.remove_data(s.datasets[0].id)
+        s.load_data((x, y / y.max() + 0.005 * np.random.default_rng(1).normal(size=len(x))))
+        s.update({"te": TE + 0.02, "constants": {"excited": {k: v * 1.001 for k, v in TRUE.items()}}})
+        r = s.auto_assign()
+        s.accept()
+        for k, v in TRUE.items():
+            assert abs(s.state["constants"]["excited"][k] / v - 1) < 5e-4, (k, r.summary())
+        assert r.params and all(a["weight"] > 0 for a in r.assignments)
+
+    def test_baseline_between_many_lines(self):
+        """Four of five points belong to lines: the noise must not be taken from them."""
+        rng = np.random.default_rng(0)
+        y = np.where(rng.random(20000) < 0.2, 0.0, rng.exponential(1.0, 20000)) + 3 + 0.02 * rng.normal(size=20000)
+        base, noise = profilefit._background(y)
+        assert abs(base - 3) < 0.01 and 0.018 < noise < 0.025
 
     def test_says_when_it_cannot(self):
         s = measured()

@@ -22,15 +22,16 @@ from dataclasses import dataclass, field
 import numpy as np
 from scipy import fft
 
-from .core.batch import Batch
+from .core import units as U
+from .core.batch import TAIL, Batch
 from .core.profile import hwhm
 from .core.transport import sinkhorn, wasserstein
 from .fit import FitCancelled
-from .session import PARAMETERS, InputError, spin_weights
+from .session import BAND_NUMBERS, OWN, PARAMETERS, SPIN, Band, InputError, mix, owner, spin_weights
 
 LOSSES = ("sinkhorn", "wasserstein")
-#: Parameters of the simulation that can be fitted, and their column after the constants.
-_COLUMNS = {"temperature": 1, "doppler": 2, "lorentz": 3, "mu_a": 4, "mu_b": 5, "mu_c": 6}
+#: Numbers of a band that can be fitted; they follow those of `TAIL`.
+_NUMBERS = ("weight", "energy")
 _FINE, _COARSE = 1 << 16, 2048          # most points of the two grids
 _BATCH = 256
 
@@ -40,7 +41,8 @@ class ProfileResult:
     """Outcome of :func:`fit_profile`.
 
     `params` is a list of ``{state, name, start, lo, hi, value, error, best}``: the posterior mean and
-    standard deviation, and the most likely value. `state` is ground, excited, te or params.
+    standard deviation (None for a parameter kept at a bound), and the most likely value. `state` is ground, excited, te, params or band. Parameters of
+    other bands than the first also have a `band`.
     `solutions` lists every solution that was polished, best first, with `rms` relative to the
     strongest point of the data, `log_evidence` (None if it was not sampled) and `probability` among
     the sampled ones. `samples` are equally weighted draws from the posterior, one column for each of
@@ -75,8 +77,11 @@ class ProfileResult:
         rows = [f"Profile fit: rms residual {self.rms:.3g} of the strongest point, "
                 f"{self.points} points, {self.evaluations} spectra calculated"]
         for p in self.params:
-            name = "Te" if p["state"] == "te" else p["name"] if p["state"] == "params" else f"{p['state']} {p['name']}"
-            rows.append(f"  {name:20s} {p['value']:.10g} +- {p['error']:.2g}")
+            name = "Te" if p["state"] == "te" else p["name"] if p["state"] in ("params", "band") else (
+                f"{p['state']} {p['name']}")
+            name += f" of {p['band_name']}" if "band" in p else ""
+            error = "(at its bound)" if p["error"] is None else f"+- {p['error']:.2g}"
+            rows.append(f"  {name:20s} {p['value']:.10g} {error}")
         rows += [f"  ! {w}" for w in self.warnings]
         return "\n".join(rows)
 
@@ -98,70 +103,108 @@ def _bin(x, y, x0, dx, n):
 
 
 def _background(y):
-    """(baseline, noise) of a spectrum: the centre and the scatter of the points without lines."""
-    keep = y
-    for _ in range(30):
-        mid = np.median(keep)
-        s = 1.4826 * np.median(np.abs(keep - mid))
-        new = keep[np.abs(keep - mid) <= 3 * s]
-        if len(new) == len(keep) or len(new) < 10:
+    """(baseline, noise) of a spectrum: the centre and the scatter of the points without lines.
+
+    Those may be few. The centre is the densest place among the values; on one side of it there are
+    lines, so the smaller one of the two scatters counts."""
+    s = np.sort(y)
+    while len(s) > 20:                  # the shortest interval with half of the points, and again
+        h = (len(s) + 1) // 2
+        i = int(np.argmin(s[h - 1:] - s[:len(s) - h + 1]))
+        s = s[i:i + h]
+    mid, noise = float(np.median(s)), 0.0
+    for _ in range(20):
+        sides = [d[d >= 0] for d in (y - mid, mid - y)]
+        noise = 1.4826 * min(float(np.median(d)) if len(d) > 0.1 * len(y) else math.inf for d in sides)
+        new = float(y[np.abs(y - mid) <= 1.5 * noise].mean())
+        if abs(new - mid) <= 1e-3 * noise:
             break
-        keep = new
-    return float(mid), float(s)
+        mid = new
+    return mid, noise
 
 
 class _Problem:
-    """Trials in the units of the bounds: every parameter runs from 0 to 1."""
+    """Trials in the units of the bounds: every parameter runs from 0 to 1.
 
-    def __init__(self, model, mode, te, constants, params, units, bounds, x, y, cutoff, cancel):
-        self.model, self.rotational, self.cancel = model, mode == "rotational", cancel
-        names = [c.name for c in model.constants]
-        ground, excited = (np.array(constants[s], float) for s in ("ground", "excited"))
-        size = len(names) * (1 if self.rotational else 2)
-        row = [ground] if self.rotational else [ground, excited]
-        self.row = np.concatenate([*row, [0.0 if self.rotational else te]
-                                   + [params[k] for k in _COLUMNS]]).astype(float)
-        self.keys, self.columns, lo, hi = [], [], [], []
-        for (state, name), pair in bounds.items():
-            label = f"bounds.{state}.{name}"
+    A trial of the batches is one row for all bands: constants, the numbers of TAIL, weight and energy
+    of the first band, then the same for the next one."""
+
+    def __init__(self, bands, mode, units, bounds, x, y, cancel):
+        self.rotational, self.cancel, self.units = mode == "rotational", cancel, units
+        states = ("ground", "excited")[:1 if self.rotational else 2]
+        rows, self.parts = [], []
+        for b in bands:
+            at = sum(map(len, rows))
+            size = len(b.model.constants) * len(states)
+            rows.append(np.concatenate([*(np.array(b.constants[s], float) for s in states),
+                                        [0.0 if self.rotational else b.te], [b.params[k] for k in TAIL[1:]],
+                                        [b.weight, b.energy]]))
+            self.parts.append((b, at, size))
+        self.row = np.concatenate(rows)
+        by_id, main = {b.id: b for b in bands}, bands[0].id
+        self.keys, self.bands, self.columns, lo, hi = [], [], [], [], []
+        for (state, name, *other), pair in bounds.items():
+            label = ".".join(["bounds", state, name, *other])
             try:
                 a, b = (float(v) for v in pair)
             except (TypeError, ValueError):
                 raise InputError("Every bound must be a number.", label) from None
             if not (math.isfinite(a) and math.isfinite(b) and a < b):
                 raise InputError("The lower bound must be less than the upper one.", label)
+            home = by_id.get(other[0] if other else main)
+            if home is None:
+                raise InputError("This parameter belongs to a band that takes no part in the fit.", label)
+            names = [c.name for c in home.model.constants]
+            # what the bands have in common: everything, a state, or nothing
+            tie = state if state in states else "ground" if name in SPIN or name == "energy" else None
+            limits = None
             if state == "te" and not self.rotational:
-                column = size
-            elif state == "params" and name in _COLUMNS:
-                column = size + _COLUMNS[name]
-                _, least, most = PARAMETERS[name]
-                if a < least or b > most:
-                    raise InputError(f"The bounds must lie between {least:g} and {most:g}.", label)
-            elif state in ("ground", "excited")[:1 if self.rotational else 2] and name in names:
-                column = names.index(name) + (len(names) if state == "excited" else 0)
-                if model.constants[names.index(name)].kind != "energy":
+                place = ("tail", 0)
+            elif state == "params" and name in TAIL[1:] and not (
+                    name in SPIN and SPIN.index(name) >= len(getattr(home.model, "spin_classes", ()))):
+                place, limits = ("tail", TAIL.index(name)), PARAMETERS[name][1:]
+            elif state == "band" and name in _NUMBERS and len(bands) > 1:
+                place, limits = ("tail", len(TAIL) + _NUMBERS.index(name)), BAND_NUMBERS[name][1:]
+            elif state in states and name in names:
+                if home.model.constants[names.index(name)].kind == "count":
                     raise InputError(f"{name} cannot be fitted.", label)
+                place = (state, names.index(name))
             else:
                 raise InputError("This parameter cannot be fitted.", label)
-            self.keys.append((state, name))
-            self.columns.append(column), lo.append(a), hi.append(b)
+            if limits is not None and (a < limits[0] or b > limits[1]):
+                raise InputError(f"The bounds must lie between {limits[0]:g} and {limits[1]:g}.", label)
+            if state == "params" and name not in OWN:
+                users, bid = list(bands), main
+            elif tie:
+                bid = owner(bands, home, tie)
+                users = [c for c in bands if owner(bands, c, tie) == bid]
+            else:
+                users, bid = [home], home.id
+            key = (state, name) if bid == main else (state, name, bid)
+            if key in self.keys:
+                raise InputError("This parameter appears twice, because bands share it.", label)
+            columns = [at + (size if place[0] == "tail" else len(names) * states.index(place[0])) + place[1]
+                       for c, at, size in self.parts if any(c is u for u in users)]
+            self.keys.append(key), self.bands.append(by_id[bid].name if bid != main else None)
+            self.columns.append(columns), lo.append(a), hi.append(b)
         if not self.keys:
             raise InputError("Choose at least one parameter to fit.", "bounds")
         if len(self.keys) > 20:
             raise InputError("At most 20 parameters can be fitted to a spectrum at once.", "bounds")
-        mus = [k for k in ("mu_a", "mu_b", "mu_c") if ("params", k) in self.keys or params[k]]
-        if mus and all(("params", k) in self.keys for k in mus):
-            raise InputError("Keep one dipole component that is not 0 fixed. The spectrum only "
-                             "determines their ratios, because its intensity scale is free.",
-                             f"bounds.params.{mus[0]}")
+        self._scale_is_fixed()
         self.lo, self.hi = np.array(lo), np.array(hi)
-        self.start = np.clip((self.row[self.columns] - self.lo) / (self.hi - self.lo), 0, 1)
+        self.first = np.array([c[0] for c in self.columns])
+        self.start = np.clip((self.row[self.first] - self.lo) / (self.hi - self.lo), 0, 1)
         self.evaluations = 0
 
         # widths: the grid has to resolve the narrowest line that may occur
-        def low(k):
-            return self.lo[self.keys.index(("params", k))] if ("params", k) in self.keys else params[k]
-        self.width = hwhm(low("doppler"), low("lorentz"))
+        self.width = math.inf
+        for b, at, size in self.parts:
+            low = dict(zip(TAIL, self.row[at + size:]))
+            for k, c in enumerate(self.columns):
+                low |= {TAIL[q - at - size]: self.lo[k] for q in c if 0 <= q - at - size < len(TAIL)}
+            steady = low["lorentz_j"] >= 0 and low["lorentz_jj"] >= 0
+            self.width = min(self.width, hwhm(low["doppler"], low["lorentz"] * (1 if steady else 0.25)))
         if not self.width > 0:
             raise InputError("At least one line width must be greater than 0 within the bounds.",
                              "bounds.params.doppler" if ("params", "doppler") in self.keys
@@ -193,9 +236,44 @@ class _Problem:
         self.height = float(self.y.max() - base)
         self.noise /= self.height
         self.y = (self.y - base) / self.height
-        self.batch = Batch(model, ground, excited, rotational=self.rotational, jmax=params["jmax"],
-                           units=units, cutoff=max(cutoff, 1e-4), x0=self.x0, dx=self.dx, n=self.n,
-                           spin=spin_weights(model, params))
+        self.batch = []
+        for b, at, size in self.parts:
+            spins = {at + size + TAIL.index(k) for k in SPIN}
+            self.batch.append(Batch(
+                b.model, b.constants["ground"], b.constants["excited"], rotational=self.rotational,
+                jmax=b.params["jmax"], units=units, cutoff=max(b.params["cutoff"], 1e-4), x0=self.x0,
+                dx=self.dx, n=self.n, spin=spin_weights(b.model, b.params),
+                spin_free=any(spins & set(c) for c in self.columns)))
+
+    def _scale_is_fixed(self):
+        """Refuse fits of parameters that only scale the spectrum, whose scale is free anyway."""
+        keys, loose = set(self.keys), 0
+        for b, _, _ in self.parts:
+            own = () if b.id == self.parts[0][0].id else (b.id,)
+            dipole = [("params", k, *own) for k in ("mu_a", "mu_b", "mu_c")
+                      if ("params", k, *own) in keys or b.params[k]]
+            for k, c in enumerate(b.model.constants):
+                if c.kind == "dipole":
+                    for s in ("ground", "excited")[:1 if self.rotational else 2]:
+                        key = (s, c.name) + own
+                        if key in keys or b.constants[s][k]:
+                            dipole.append(key)
+            free = bool(dipole) and all(k in keys for k in dipole)
+            if ("band", "weight", *own) in keys:
+                if free:
+                    raise InputError("Keep the weight of the band or one of its dipole components fixed. "
+                                     "They scale it alike.", ".".join(("bounds", "band", "weight", *own)))
+                free, dipole = True, [("band", "weight", *own)]
+            loose += free
+            spins = [("params", k, *own) for k in SPIN[:len(getattr(b.model, "spin_classes", ()))]
+                     if ("params", k, *own) in keys or b.params[k]]
+            if any(k in keys for k in spins) and all(k in keys for k in spins):
+                raise InputError("Keep one nuclear-spin weight that is not 0 fixed. The spectrum only "
+                                 "determines their ratios.", ".".join(("bounds", *spins[0])))
+        if loose == len(self.parts):
+            raise InputError("Keep one dipole component" + (" or weight" if len(self.parts) > 1 else "")
+                             + " that is not 0 fixed. The spectrum only determines their ratios, because its "
+                             "intensity scale is free.", ".".join(("bounds", *dipole[0])))
 
     @property
     def size(self):
@@ -210,11 +288,26 @@ class _Problem:
             raise FitCancelled
         u = np.atleast_2d(u)
         rows = np.tile(self.row, (len(u), 1))
-        rows[:, self.columns] = self.values(u)
-        if broaden or self.blur:
-            rows[:, -5] = np.hypot(rows[:, -5], math.hypot(broaden, self.blur))
+        for columns, v in zip(self.columns, self.values(u).T):
+            rows[:, columns] = v[:, None]
         self.evaluations += len(u)
-        return batch.spectra(rows)
+        out, ok, parts = [], np.ones(len(u), bool), []
+        for (b, at, size), one in zip(self.parts, batch):
+            own = rows[:, at:at + size + len(TAIL)]
+            if broaden or self.blur:
+                own = own.copy()
+                own[:, size + 2] = np.hypot(own[:, size + 2], math.hypot(broaden, self.blur))
+            if len(batch) == 1:
+                return one.spectra(own)
+            y, good, log_q = one.partitioned(own)
+            ok &= good
+            out.append(y)
+            weight, energy = rows[:, at + size + len(TAIL):at + size + len(TAIL) + 2].T
+            lower = (b.model.name, owner([q[0] for q in self.parts], b, "ground"))
+            parts.append((weight, energy / U.kt(rows[:, at + size + 1], self.units), b.species, log_q, lower))
+        for y, f in zip(out, mix(parts)):
+            y *= f[:, None]
+        return sum(out[1:], out[0]), ok
 
 
 # ---- 1. search --------------------------------------------------------------------------------
@@ -236,14 +329,15 @@ class _Search:
         if not data.any():
             raise InputError("No lines stand out from the noise of the measured spectrum.", "data")
         self.data, self.n = data, n
-        self.te = prob.keys.index(("te", "te")) if ("te", "te") in prob.keys else None
+        alone = len(prob.parts) == 1 and ("te", "te") in prob.keys
+        self.te = prob.keys.index(("te", "te")) if alone else None
         self.free = [k for k in range(prob.size) if k != self.te]
         reach = prob.hi[self.te] - prob.lo[self.te] if self.te is not None else 0.0
         self.shift = int(0.5 * reach / self.dx)                     # in points, either way
         if 2 * self.shift > 32 * n:
             raise InputError("The bounds of Te are more than 32 times as far apart as the measured "
                              "spectrum is wide.", "bounds.te.te")
-        self.batch = prob.batch.on(self.x0 - self.shift * self.dx, self.dx, n + 2 * self.shift)
+        self.batch = [b.on(self.x0 - self.shift * self.dx, self.dx, n + 2 * self.shift) for b in prob.batch]
         self.broaden = max(0.0, self.dx ** 2 - prob.width ** 2) ** 0.5
 
     def __call__(self, u, blur):
@@ -474,7 +568,7 @@ def nested(loglike, d, rng, *, live=300, precision=0.02, batch=_BATCH, most=100_
         tried += len(new) if len(good) < live - len(u) else int(good[-1]) + 1
         u, f = np.concatenate([u, new[good]]), np.concatenate([f, fn[good]])
         if tried > 2000 * live:
-            raise InputError("The region around the solution is almost empty.", "bounds")
+            raise _Empty("The region around the solution is almost empty.", "bounds")
     log_volume = math.log(live / tried)
     dead_u, dead_f, dead_w = [], [], []
     shrink, log_z, spent = math.log1p(-math.exp(-1 / live)), -np.inf, tried
@@ -526,12 +620,17 @@ def _independent(r):
     return n / max(1.0, 1 + 2 * float(rho[1:stop[0] if len(stop) else len(rho)].sum()))
 
 
+class _Empty(InputError):
+    """Almost all of the region that nested sampling starts from lies outside the bounds."""
+
+
 class _Posterior:
     """Likelihood with scale, baseline and noise level integrated out, in coordinates that make it
     look like a unit Gaussian around the solution."""
 
-    def __init__(self, prob, profile, u, f, half):
+    def __init__(self, prob, profile, u, f, half, fixed=None):
         self.prob, self.profile, self.u, self.half = prob, profile, u, half
+        free = np.ones(len(u), bool) if fixed is None else ~fixed
         # below a millionth of the strongest line the data are only rounding
         self.floor = profile.n * 1e-14
         self.eff = _independent(profile.residual(u))
@@ -544,8 +643,9 @@ class _Posterior:
             H = J.T @ J / (var * profile.n / self.eff) + 12 * np.eye(len(u))
             cov = np.linalg.inv(H)
             scale = np.clip(30 * np.sqrt(np.diag(cov)), 1e-9, 1.0)
-        self.L = np.linalg.cholesky(cov)
-        self.best = None
+        self.L = np.zeros((len(u), int(free.sum())))
+        self.L[free] = np.linalg.cholesky(np.linalg.inv(H[np.ix_(free, free)]))
+        self.free, self.best = free, None
         self.reference = f + self.floor
 
     def points(self, t):
@@ -564,18 +664,30 @@ class _Posterior:
 
     def log_volume(self):
         """Log of the volume of the sampled region in units of the volume inside the bounds."""
-        return float(np.log(np.diag(self.L)).sum()) + len(self.u) * math.log(2 * self.half)
+        own = self.L[self.free]
+        return float(np.log(np.diag(own)).sum()) + len(own) * math.log(2 * self.half)
 
 
 def _sample(prob, profile, u, f, rng, live, report):
-    post = _Posterior(prob, profile, u, f, 6.0)
+    try:
+        return _sample_free(prob, profile, u, f, rng, live, report, None)
+    except _Empty:                  # in a corner of the bounds: what ends there stays there
+        fixed = (u < 1e-6) | (u > 1 - 1e-6)
+        if not fixed.any() or fixed.all():
+            raise
+        return _sample_free(prob, profile, u, f, rng, live, report, fixed)
+
+
+def _sample_free(prob, profile, u, f, rng, live, report, fixed):
+    post = _Posterior(prob, profile, u, f, 6.0, fixed)
     for attempt in range(4):
         worst = [None]
 
         def progress(left):
+            left = min(left, 1e9)
             worst[0] = left if worst[0] is None else max(worst[0], left)
             report(1 - min(max(left + 4, 0) / max(worst[0] + 4, 1e-9), 1))
-        points, log_w, log_z, error, info = nested(post, prob.size, rng, live=live, progress=progress)
+        points, log_w, log_z, error, info = nested(post, int(post.free.sum()), rng, live=live, progress=progress)
         w = np.exp(log_w)
         # weight at the walls of the region: there is more outside, unless the bounds end there too
         wall = (np.abs(points) > 0.9).any(1)
@@ -585,7 +697,8 @@ def _sample(prob, profile, u, f, rng, live, report):
         q = post.points(points)
         post.u = w @ q / w.sum()
         cov = ((q - post.u) * w[:, None]).T @ (q - post.u) / w.sum()
-        post.L = np.linalg.cholesky(cov * 1.5 + 1e-12 * np.diag(np.diag(cov)))
+        cov = cov[np.ix_(post.free, post.free)]
+        post.L[post.free] = np.linalg.cholesky(cov * 1.5 + 1e-12 * np.diag(np.diag(cov)))
         post.half = 6.0 + 2 * attempt
     v = post.points(points)
     return v, w / w.sum(), log_z + post.log_volume(), error, post
@@ -593,13 +706,17 @@ def _sample(prob, profile, u, f, rng, live, report):
 
 # ---- all together -----------------------------------------------------------------------------
 
-def fit_profile(model, x, y, bounds, *, mode, te, constants, params, units, seed=0, loss="sinkhorn",
-                trials=30_000, live=300, solutions=40, progress=None, cancel=None) -> ProfileResult:
+def fit_profile(model, x, y, bounds, *, mode, te, constants, params, units, bands=(), seed=0,
+                loss="sinkhorn", trials=30_000, live=300, solutions=40, progress=None,
+                cancel=None) -> ProfileResult:
     """Fit the parameters in `bounds` to the measured spectrum (x, y).
 
     `bounds` maps (state, name) to (lower, upper), with the states ground, excited, te (name te) and
-    params (temperature, doppler, lorentz, mu_a, mu_b, mu_c). `constants`, `te` and `params` are as in
-    a session and give the values of everything else. The same `seed` gives the same result on the
+    params (temperature, the line widths, saturation, dipole components, nuclear-spin weights).
+    `constants`, `te` and `params` are as in a session and give the values of everything else. `bands`
+    fits several bands at once: it holds :class:`specnu.session.Band` objects, of which the first stands
+    for the model, constants and parameters given here. Parameters of the others have the band's id as
+    a third item, and the state band has the names weight and energy. The same `seed` gives the same result on the
     same computer. `loss` is "sinkhorn", which tolerates noise, foreign lines and wrong intensities,
     or "wasserstein". `trials` limits the spectra of the search; `live` is the number of live points.
 
@@ -615,7 +732,8 @@ def fit_profile(model, x, y, bounds, *, mode, te, constants, params, units, seed
     tell = progress or (lambda *a: None)
     rng = np.random.default_rng(seed)
     x, y = np.asarray(x, float), np.asarray(y, float)
-    prob = _Problem(model, mode, te, constants, params, units, bounds, x, y, params["cutoff"], cancel)
+    bands = list(bands) or [Band("", "", model, te, constants, params, {}, [])]
+    prob = _Problem(bands, mode, units, bounds, x, y, cancel)
     found, leaders = _evolve(_Search(prob, loss), rng, trials, tell)
 
     # the best member of every distinct region
@@ -668,12 +786,15 @@ def fit_profile(model, x, y, bounds, *, mode, te, constants, params, units, seed
     sd = np.sqrt(np.diag(cov))
     width = prob.hi - prob.lo
     rows, notes = [], list(prob.notes)
-    for k, (state, name) in enumerate(prob.keys):
-        rows.append({"state": state, "name": name, "start": float(prob.row[prob.columns[k]]),
+    for k, (state, name, *other) in enumerate(prob.keys):
+        rows.append({"state": state, "name": name, "start": float(prob.row[prob.first[k]]),
                      "lo": float(prob.lo[k]), "hi": float(prob.hi[k]),
-                     "value": float(prob.lo[k] + mean[k] * width[k]), "error": float(sd[k] * width[k]),
-                     "best": float(prob.lo[k] + u[k] * width[k])})
-        label = name if state in ("te", "params") else f"{name} ({state})"
+                     "value": float(prob.lo[k] + mean[k] * width[k]),
+                     "error": float(sd[k] * width[k]) if sd[k] > 1e-9 else None,
+                     "best": float(prob.lo[k] + u[k] * width[k])}
+                    | ({"band": other[0], "band_name": prob.bands[k]} if other else {}))
+        label = name if state in ("te", "params", "band") else f"{name} ({state})"
+        label += f" of {prob.bands[k]}" if other else ""
         if sd[k] > 0.15:
             notes.append(f"The spectrum does not determine {label}: it can be almost anywhere within "
                          "its bounds.")
@@ -692,8 +813,31 @@ def fit_profile(model, x, y, bounds, *, mode, te, constants, params, units, seed
                        "log_evidence": None if k is None else float(logs[k] - logs.max()),
                        "probability": 0.0 if k is None else float(chance[k])})
     draws = v[rng.choice(len(w), 2000, p=w)]
-    return ProfileResult(rows, cov / np.outer(sd, sd), listed, rms, prob.noise, prob.n, post.eff,
+    with np.errstate(invalid="ignore", divide="ignore"):
+        correlation = cov / np.outer(sd, sd)
+    return ProfileResult(rows, correlation, listed, rms, prob.noise, prob.n, post.eff,
                          prob.evaluations, seed, loss, prob.values(draws), notes)
+
+
+class Local:
+    """Least squares on the spectrum itself, only near the present values. For :mod:`autoassign`."""
+
+    def __init__(self, bands, mode, units, bounds, x, y, reach, cancel=None):
+        self.prob = _Problem(bands, mode, units, bounds, x, y, cancel)
+        smooth = np.geomspace(max(reach, self.prob.width), self.prob.width, 4)
+        self.stages = [_Profile(self.prob, b) for b in smooth] + [_Profile(self.prob)]
+
+    def fit(self):
+        """[(key, value), ...] of the best parameters."""
+        u, _ = _polish(self.prob, self.stages, self.prob.start)
+        return list(zip(self.prob.keys, self.prob.values(u).tolist()))
+
+    def agreement(self, values):
+        """Correlation of the spectrum at `values` (a dict) with the data, 1 if they agree."""
+        u = (np.array([values[k] for k in self.prob.keys]) - self.prob.lo) / (self.prob.hi - self.prob.lo)
+        last = self.stages[-1]
+        f, norm = last.rss(u[None])
+        return math.sqrt(max(0.0, 1 - f[0] / (last.y @ last.y))) if norm[0] > 0 else 0.0
 
 
 __all__ = ["LOSSES", "ProfileResult", "fit_profile", "nested"]

@@ -3,6 +3,8 @@
     H = B' J^2 + (A - B') Ja^2 + (B-C)/4 (J+^2 + J-^2)
         - DJ J^4 - DJK J^2 Ja^2 - DK Ja^4
         - 1/2 [dJ J^2 + dK Ja^2, J+^2 + J-^2]_+          B' = (B + C)/2
+        + HJ J^6 + HJK J^4 Ja^2 + HKJ J^2 Ja^4 + HK Ja^6
+        + 1/2 [hJ J^4 + hJK J^2 Ja^2 + hK Ja^4, J+^2 + J-^2]_+
 
 The axis order is z=a, x=b, y=c. H couples K only to K +/- 2 and commutes with the
 reflection K -> -K, so each J splits into four tridiagonal (Wang) blocks, E+/- and O+/-.
@@ -23,7 +25,7 @@ from ..core.blocks import real_csr, solve_blocks, strengths
 from ..core.types import Levels
 from .base import Constant
 
-A, B, C, DJ, DJK, DK, dJ, dK = range(8)
+A, B, C, DJ, DJK, DK, dJ, dK, HJ, HJK, HKJ, HK, hJ, hJK, hK = range(15)
 _SQ2 = np.sqrt(0.5)
 _NONE = np.empty(0, np.int64)
 
@@ -36,14 +38,15 @@ def _ladder2(J, K):
 def _diag(J, K2, c):
     """Diagonal element as a function of K^2 (also used with expectation values)."""
     x, bar = J * (J + 1.0), 0.5 * (c[B] + c[C])
-    return bar * x - c[DJ] * x * x + (c[A] - bar - c[DJK] * x) * K2 - c[DK] * K2 * K2
+    return (bar - (c[DJ] - c[HJ] * x) * x) * x + (c[A] - bar - (c[DJK] - c[HJK] * x) * x) * K2 \
+        - (c[DK] - c[HKJ] * x - c[HK] * K2) * K2 * K2
 
 
 def _off(J, K, c):
     """<K+2|H|K>."""
-    x = J * (J + 1.0)
-    return (0.25 * (c[B] - c[C]) - c[dJ] * x - 0.5 * c[dK] * (K * K + (K + 2.0) ** 2)) \
-        * _ladder2(J, K)
+    x, p, q = J * (J + 1.0), K * K, (K + 2.0) ** 2
+    return (0.25 * (c[B] - c[C]) - (c[dJ] - c[hJ] * x) * x - 0.5 * (c[dK] - c[hJK] * x) * (p + q)
+            + 0.5 * c[hK] * (p * p + q * q)) * _ladder2(J, K)
 
 
 @lru_cache(1024)
@@ -157,6 +160,27 @@ def _dipole(J, J2):
     return real_csr(z), real_csr(_SQ2 * (m - p)), real_csr(_SQ2 * (m + p))
 
 
+QUARTIC = (
+    Constant("A", 5.65586966, "Rotational constant, a axis"),
+    Constant("B", 1.45190753, "Rotational constant, b axis"),
+    Constant("C", 1.15664490, "Rotational constant, c axis"),
+    Constant("DJ", 0.0, "Quartic distortion, Delta_J"),
+    Constant("DJK", 0.0, "Quartic distortion, Delta_JK"),
+    Constant("DK", 0.0, "Quartic distortion, Delta_K"),
+    Constant("dJ", 0.0, "Quartic distortion, delta_J"),
+    Constant("dK", 0.0, "Quartic distortion, delta_K"),
+)
+SEXTIC = (
+    Constant("HJ", 0.0, "Sextic distortion, Phi_J"),
+    Constant("HJK", 0.0, "Sextic distortion, Phi_JK"),
+    Constant("HKJ", 0.0, "Sextic distortion, Phi_KJ"),
+    Constant("HK", 0.0, "Sextic distortion, Phi_K"),
+    Constant("hJ", 0.0, "Sextic distortion, phi_J"),
+    Constant("hJK", 0.0, "Sextic distortion, phi_JK"),
+    Constant("hK", 0.0, "Sextic distortion, phi_K"),
+)
+
+
 class AsymmetricTop:
     name = "asymmetric-top"
     title = "Asymmetric top"
@@ -164,16 +188,7 @@ class AsymmetricTop:
     exact_labels = True
     spin_classes = ("Ka even, Kc even", "Ka even, Kc odd", "Ka odd, Kc even", "Ka odd, Kc odd")
 
-    constants = (
-        Constant("A", 5.65586966, "Rotational constant, a axis"),
-        Constant("B", 1.45190753, "Rotational constant, b axis"),
-        Constant("C", 1.15664490, "Rotational constant, c axis"),
-        Constant("DJ", 0.0, "Quartic distortion, Delta_J"),
-        Constant("DJK", 0.0, "Quartic distortion, Delta_JK"),
-        Constant("DK", 0.0, "Quartic distortion, Delta_K"),
-        Constant("dJ", 0.0, "Quartic distortion, delta_J"),
-        Constant("dK", 0.0, "Quartic distortion, delta_K"),
-    )
+    constants = QUARTIC + SEXTIC
 
     @one_thread()
     def levels(self, constants, jmax):
@@ -214,12 +229,14 @@ class AsymmetricTop:
             at = np.flatnonzero(levels.J[index] == J)
             v = levels.vectors[J][:, index[at] - J * J]
             x, K = J * (J + 1.0), np.arange(-J, J + 1.0)
-            K2, K4 = (K ** 2) @ v ** 2, (K ** 4) @ v ** 2
+            K2, K4, K6 = ((K ** n) @ v ** 2 for n in (2, 4, 6))
             k = K[:-2]
             vv = 2 * v[:-2] * v[2:] * _ladder2(J, k)[:, None]
-            P, Q = vv.sum(0), (0.5 * (k * k + (k + 2) ** 2)) @ vv
+            P, Q, R = (0.5 * (k ** n + (k + 2) ** n) @ vv for n in (0, 2, 4))
             out[at] = np.column_stack([K2, 0.5 * (x - K2) + 0.25 * P, 0.5 * (x - K2) - 0.25 * P,
-                                       np.full_like(K2, -x * x), -x * K2, -K4, -x * P, -Q])
+                                       np.full_like(K2, -x * x), -x * K2, -K4, -x * P, -Q,
+                                       np.full_like(K2, x ** 3), x * x * K2, x * K4, K6,
+                                       x * x * P, x * Q, R])
         return out
 
     def format_qn(self, qn):
