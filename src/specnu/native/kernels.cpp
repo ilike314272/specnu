@@ -513,6 +513,56 @@ int voigt_sum_avx2(double x0, double dx, int64_t n, const double* freq, const do
     return OK;
 }
 
+int voigt_lines_avx2(double x0, double dx, int64_t n, const double* freq, const double* intensity,
+                     const double* lorentz, int64_t m, double doppler, double* out, int threads,
+                     int options) {
+    if (!m) return OK;
+    double lo = lorentz[0], hi = lo;
+    for (int64_t j = 0; j < m; j++) {
+        if (!(lorentz[j] >= 0) || !isfinite(lorentz[j])) return NOT_FINITE;
+        lo = lorentz[j] < lo ? lorentz[j] : lo;
+        hi = lorentz[j] > hi ? lorentz[j] : hi;
+    }
+    if (!(lo + doppler > 0)) return BAD_ARGUMENT;
+    if (hi - lo <= 1e-12 * (hi + doppler))
+        return voigt_sum_avx2(x0, dx, n, freq, intensity, m, doppler, lo, out, threads, options);
+    // In u = log(lorentz + shift) the profile is equally smooth everywhere. Every line is shared
+    // among the four rungs around it, with the weights of cubic interpolation.
+    constexpr double STEP = 0.06;
+    const double shift = 0.6 * doppler, first = log(lo + shift), span = log(hi + shift) - first;
+    const int64_t rungs = span / STEP > 3 ? (int64_t)ceil(span / STEP) + 1 : 4;
+    const double step = span / (double)(rungs - 1);
+    double* f = (double*)malloc((size_t)m * 16);
+    int64_t* place = (int64_t*)malloc((size_t)m * 16);
+    int status = f && place ? OK : NO_MEMORY;
+    double *w = f + m, *t = (double*)(place + m);
+    for (int64_t j = 0; j < m && status == OK; j++) {
+        const double u = (log(lorentz[j] + shift) - first) / step;
+        int64_t a = (int64_t)u - 1;
+        a = a < 0 ? 0 : a > rungs - 4 ? rungs - 4 : a;
+        place[j] = a;
+        t[j] = u - (double)a;
+    }
+    for (int64_t r = 0; r < rungs && status == OK; r++) {
+        int64_t count = 0;
+        for (int64_t j = 0; j < m; j++) {
+            const int64_t k = r - place[j];
+            if (k < 0 || k > 3) continue;
+            const double x = t[j];
+            const double c = k == 0 ? -(x - 1) * (x - 2) * (x - 3) / 6 : k == 1 ? x * (x - 2) * (x - 3) / 2
+                           : k == 2 ? -x * (x - 1) * (x - 3) / 2 : x * (x - 1) * (x - 2) / 6;
+            f[count] = freq[j];
+            w[count++] = c * intensity[j];
+        }
+        double g = exp(first + step * (double)r) - shift;
+        g = r == 0 ? lo : r == rungs - 1 ? hi : g;
+        if (count) status = voigt_sum_avx2(x0, dx, n, f, w, count, doppler, g, out, threads, options);
+    }
+    free(f);
+    free(place);
+    return status;
+}
+
 // ---------------------------------------------------------------- min/max
 
 namespace {

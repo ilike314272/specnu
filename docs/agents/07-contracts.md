@@ -23,7 +23,7 @@ Tests use the standard library `unittest`; run `python -m unittest` from the rep
 ```python
 def available() -> bool          # False if the DLL is missing, broken or the CPU lacks AVX2+FMA
 def info() -> dict               # compiler, threads, cpu features, large_pages: bool, reason
-def voigt_sum(x0, dx, n, freq, intensity, doppler, lorentz) -> ndarray   # float64, length n
+def voigt_sum(x0, dx, n, freq, intensity, doppler, lorentz) -> ndarray   # lorentz: number, or one per line
 def minmax(y, bins) -> (min, max)            # slice b starts at int(len(y)*b/bins)
 def line_list(lower, upper, pairs, terms, *, weight, origin, kt, cutoff, noise, max_lines)
     -> (freq, intensity, pair, lower column, upper column, strongest)
@@ -43,8 +43,8 @@ def eigh_blocks(jobs) -> [(energies, vectors, expectation values)]
 
 `models/base.py` describes the class. Beyond the first version:
 
-- `Constant.kind` is `energy` (converted with the units, can be fitted), `number` or `count` (integer
-  with limits). `Constant.excited` is a default for the excited state.
+- `Constant.kind` is `energy` (converted with the units, can be fitted), `count` (integer with limits, never
+  fitted) or `dipole` (in debye, fitted only by `profilefit`). `Constant.excited` is a default for the excited state.
 - Optional `operators(lower, b_lo, upper, b_up, dipole)` gives `[(weight, csr, row, column, group)]`.
   The native line list needs it.
 - Optional `dipole(mu, lower, upper)` turns the three components and the constants of both states
@@ -80,11 +80,14 @@ User errors raise `specnu.session.InputError`.
 ## `specnu.fit`
 
 ```python
-def fit_lines(model, *, mode, te, constants, vary, assignments, progress=None, cancel=None) -> FitResult
+def fit_lines(model, *, mode, te, constants, vary, assignments, bands=(), progress=None, cancel=None) -> FitResult
 ```
 
 - `constants` = `{"ground": ndarray, "excited": ndarray}`; `vary` = `[(state, name)]` with
   `("te", "te")` for the origin; `assignments` = dicts with `id, lower, upper, observed, weight`.
+- `bands` = `Session.bands()`, the first being the one given by the other arguments. Keys of the others have a
+  third item, the band id, and their entries in `params` have `band` and `band_name`. A state that bands
+  share belongs to the first of them (`session.owner`). `profilefit` and `autoassign` work alike.
 - `FitResult` has `params` (list of `{state, name, start, value, error}`), `covariance`,
   `correlation`, `residuals` (`{id: observed - calculated}`), `chisq`, `rms`, `sigma`, `n_lines`,
   `n_params`, `converged`, `message`, `warnings`, `to_dict()` (JSON-safe) and `summary()`.
@@ -103,17 +106,30 @@ it from the address bar, keeps it in `sessionStorage`, and sends it as `X-Specnu
 | GET `/api/state` | | state document |
 | POST `/api/update` | a patch for `Session.update` | state document |
 | POST `/api/undo`, `/api/redo` | | state document |
+| POST `/api/bands` | `{name?}` | state document; adds a copy of the selected band |
+| POST `/api/band/<id>` | `{select?: true, on?: bool}` | state document |
+| DELETE `/api/band/<id>` | | state document |
 | GET `/api/view` | `lo, hi, bins` | view document |
 | POST `/api/data` | query `name, x_unit`; body = raw file bytes | state document |
 | DELETE `/api/data/<id>` | | state document |
 | GET `/api/near` | `freq, tol` | `{"lines": [...]}` from `Session.near` |
-| POST `/api/assign` | `{lower, upper, observed, snap}` | state document |
+| POST `/api/assign` | `{lower, upper, observed, snap, band?}` | state document |
 | POST `/api/assignment/<id>` | `{active?, weight?, observed?}` | state document |
 | POST `/api/assignments/remove` | `{ids: [...]}` | state document |
 | POST `/api/fit` | `{}` | `{"fit": FitResult.to_dict(), "summary": str}` |
 | POST `/api/fit/accept` | | state document |
+| POST `/api/fit/bounds` | `{keys?: [[state, name, band?], ...]}` | `{"bounds": [{state, name, band?, lo, hi}]}` |
+| POST `/api/fit/profile` | `{bounds: [{state, name, band?, lo, hi}], seed?, loss?, lo?, hi?, data?}` | job document |
+| POST `/api/fit/assign` | `{tolerance?, lo?, hi?, data?}` | job document |
+| GET `/api/fit/job` | | job document of the newest job |
+| POST `/api/fit/cancel` | `{}` | job document |
+| GET `/api/table/<kind>` | `ground`, `excited` or `lines`; `filter, sort, descending=1, offset, limit, format=tsv` | `{total, columns, rows, offset, revision}`, or a file |
 | POST `/api/open` | query `name`; body = project, `.svw` or `.asn` file bytes | state document with `notes`, a list of texts |
 | GET `/api/export/<kind>` | `spectrum` (`lo, hi, points`), `lines`, `assignments`, `project` | file download |
+
+Job document: `{kind, running, stage, fraction, loss, seconds, cancelled, error}`, and `result` and
+`summary` when it succeeded. `kind` is `profile`, `assign` or null. One fit of any kind runs at a time,
+others get 409. `fit/accept` takes the newest result of any kind.
 
 State document:
 
@@ -123,8 +139,14 @@ State document:
    "te": 22500.0, "constants": {"ground": {"A": 5.6}, "excited": {"A": 5.6}},
    "vary": {"ground": [], "excited": [], "te": true},
    "params": {"temperature": 10.0, "jmax": 15, "doppler": 0.01, "lorentz": 0.005,
-              "cutoff": 0.0001, "mu_a": 0.0, "mu_b": 1.0, "mu_c": 0.0}},
- "model": {"name": "", "title": "", "qn_names": ["J","Ka","Kc"],
+              "cutoff": 0.0001, "mu_a": 0.0, "mu_b": 1.0, "mu_c": 0.0,
+              "lorentz_j": 0.0, "lorentz_jj": 0.0, "saturation": 0.0,
+              "spin_1": 1.0, "spin_2": 1.0, "spin_3": 1.0, "spin_4": 1.0},
+   "band": {"id": "b1", "name": "", "on": true, "share": {"ground": "", "excited": ""},
+            "weight": 1.0, "energy": 0.0, "species": 1}},
+ "bands": [{"id": "b1", "title": "Band 1", "name": "", "on": true, "model": "asymmetric-top", "te": 22500.0,
+            "assigned": 0, "share": {"ground": [], "excited": []}}],
+ "model": {"name": "", "title": "", "qn_names": ["J","Ka","Kc"], "spin_classes": [],
            "constants": [{"name": "A", "help": "", "kind": "energy"}]},
  "models": [{"name": "", "title": ""}],
  "param_limits": {"temperature": [0.001, 100000.0]},
@@ -132,9 +154,13 @@ State document:
  "assignments": [{"id": "", "lower": [0,0,0], "upper": [1,1,1], "label": "1(1,1) <- 0(0,0)",
     "observed": 0.0, "calc": 0.0, "residual": 0.0, "weight": 1.0, "active": true}],
  "stats": {"n_lines": 0, "freq_min": null, "freq_max": null, "max_intensity": null,
-           "full_lo": 0.0, "full_hi": 1.0, "rms": null, "warnings": []},
- "fit": {"n_active": 0, "n_vary": 1, "ready": false, "reason": "..."}}
+           "full_lo": 0.0, "full_hi": 1.0, "width": 0.0125, "rms": null, "warnings": []},
+ "fit": {"n_active": 0, "n_vary": 1, "ready": false, "reason": "...", "varied": [["te", "te", "b1"]],
+         "inputs": {"lines": "hash", "spectrum": "hash"}}}
 ```
+
+`state`, `model` and `assignments` describe the selected band; `bands` lists all, and `stats` counts the lines of
+those that are on. `fit.inputs` change when a fit made before can no longer be accepted.
 
 `full_lo`/`full_hi` cover all lines and data with a margin, and are valid even with no lines.
 `calc` and `residual` are null if the level is above J max. `rms` is over active assignments.

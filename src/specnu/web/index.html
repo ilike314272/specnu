@@ -42,8 +42,18 @@
     <div class="row">
       <label>Units <select id="units"><option value="cm-1">cm⁻¹</option><option value="MHz">MHz</option><option value="GHz">GHz</option></select></label>
       <label>Mode <select id="mode"><option value="electronic">Electronic</option><option value="rotational">Rotational</option></select></label>
-      <label id="model-label" hidden>Model <select id="model"></select></label>
     </div>
+    <div class="heading"><h2>Bands</h2><button id="add-band" title="Add a copy of the selected band: another band, a hot band or an isotopologue">Add band</button></div>
+    <ul id="bands" hidden></ul>
+    <div id="band" hidden>
+      <div class="grid">
+        <div class="wide"><label for="band-name">Name</label><input id="band-name" type="text" maxlength="80" autocomplete="off" spellcheck="false"></div>
+        <div><label for="share-ground" title="Bands with the same lower state, such as transitions to two excited states">Lower state</label><select id="share-ground" data-share="ground"></select></div>
+        <div class="excited"><label for="share-excited" title="Bands with the same upper state, such as a cold band and a hot band">Upper state</label><select id="share-excited" data-share="excited"></select></div>
+      </div>
+      <div id="band-numbers" class="grid"></div>
+    </div>
+    <div class="row"><label id="model-label" hidden>Model <select id="model"></select></label></div>
 
     <div class="heading"><h2>Constants <small id="const-unit"></small></h2><span class="hint">tick = fit</span></div>
     <table id="constants">
@@ -58,7 +68,10 @@
     </div>
 
     <h2>Parameters</h2>
-    <div id="params"></div>
+    <div id="params" class="grid"></div>
+    <div id="own-heading" hidden><h2>Parameters of this band</h2></div>
+    <div id="own-params" class="grid"></div>
+    <details id="more"><summary>Saturation and widths that depend on J</summary><div id="more-params" class="grid"></div></details>
 
     <div class="heading"><h2>Measured data</h2></div>
     <ul id="datasets"></ul>
@@ -107,6 +120,7 @@
     <div class="tabs" role="tablist">
       <button role="tab" id="tab-assignments" aria-controls="panel-assignments" aria-selected="true">Assignments <span id="n-assigned"></span></button>
       <button role="tab" id="tab-fit" aria-controls="panel-fit" aria-selected="false" tabindex="-1">Fit</button>
+      <button role="tab" id="tab-levels" aria-controls="panel-levels" aria-selected="false" tabindex="-1">Levels</button>
     </div>
     <div role="tabpanel" id="panel-assignments" aria-labelledby="tab-assignments">
       <p id="no-assignments" class="hint">None yet. Click a simulated line, choose it, then click its measured peak.</p>
@@ -121,11 +135,45 @@
         </tr></thead>
         <tbody></tbody>
       </table></div>
-      <button id="clear" hidden>Remove all</button>
+      <div class="row under"><button id="auto">Assign automatically…</button><button id="clear" hidden>Remove all</button></div>
     </div>
     <div role="tabpanel" id="panel-fit" aria-labelledby="tab-fit" hidden>
-      <div class="row"><button id="fit" class="primary" aria-describedby="fit-reason">Fit</button><span id="fit-reason" role="status"></span></div>
+      <div class="row"><label>Method <select id="method">
+        <option value="lines">Fit the assigned lines</option>
+        <option value="assign">Assign lines automatically, then fit</option>
+        <option value="profile">Fit the whole spectrum</option></select></label></div>
+      <p id="method-help" class="hint"></p>
+      <div id="profile-options" hidden>
+        <table id="bounds"><thead><tr><th scope="col">Search</th><th scope="col">From</th><th scope="col">To</th><th scope="col"><span class="sr">Remove</span></th></tr></thead><tbody></tbody></table>
+        <div class="row">
+          <label>Also fit <select id="add-bound"></select></label>
+          <button id="suggest" title="Set all bounds around the present values again">Suggest bounds</button>
+        </div>
+        <div class="row">
+          <label title="The same seed gives the same result. Another seed is an independent check.">Seed <input id="seed" type="text" inputmode="numeric" autocomplete="off"></label>
+          <label title="Sinkhorn tolerates noise, foreign lines and wrong intensities better">Compare by <select id="loss"><option value="sinkhorn">Sinkhorn</option><option value="wasserstein">Wasserstein</option></select></label>
+        </div>
+      </div>
+      <div id="assign-options" class="row" hidden>
+        <label title="How far a calculated line may be from its peak in the first round. Empty: four half widths.">Tolerance <input id="tolerance" type="text" inputmode="decimal" autocomplete="off" placeholder="automatic"> <small data-unit></small></label>
+      </div>
+      <div id="data-options" class="row" hidden>
+        <label>Data <select id="fit-data"></select></label>
+        <label><input id="fit-visible" type="checkbox"> Visible range only</label>
+      </div>
+      <div class="row"><button id="fit" class="primary" aria-describedby="fit-reason">Fit</button><button id="fit-cancel" hidden>Cancel</button><span id="fit-reason" role="status"></span></div>
+      <div id="job" hidden><progress max="1" aria-label="Progress of the fit"></progress><span></span></div>
       <div id="fit-result"></div>
+    </div>
+    <div role="tabpanel" id="panel-levels" aria-labelledby="tab-levels" hidden>
+      <div class="row tools">
+        <label><span class="sr">Table</span><select id="table-kind"><option value="ground">Lower levels</option><option value="excited">Upper levels</option><option value="lines">Lines</option></select></label>
+        <label class="grow"><span class="sr">Filter</span><input id="table-filter" type="text" autocomplete="off" spellcheck="false" placeholder="Filter, for example J&lt;=5 Ka=1"></label>
+        <button id="table-save" title="Download all rows that pass the filter">Download</button>
+      </div>
+      <p id="table-note" class="hint" role="status"></p>
+      <div class="scroll"><table id="table"><thead></thead><tbody></tbody></table></div>
+      <button id="table-more" hidden>Show more</button>
     </div>
   </section>
 </main>

@@ -32,7 +32,7 @@ def real_csr(m, tol=1e-12):
 
 def _solve(job):
     n, at, values, e_at, e_values = job
-    H = np.bincount(at, values.real, n * n)
+    H = np.bincount(at, values.real, n * n).astype(float)       # integers if `at` is empty
     if values.dtype.kind == "c":
         H = H + 1j * np.bincount(at, values.imag, n * n)
     H = H.reshape(n, n)

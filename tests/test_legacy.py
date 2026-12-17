@@ -52,7 +52,7 @@ def made_up_lines(count=30):
         p, q, r = c[:3]
         v = dict(A=p + q, B=p + r, C=p - r, DK=c[6], DJK=c[7], DJ=c[8], dK=c[9], dJ=c[10],
                  eaa=c[11], ebb=c[12], ecc=c[13], eab=2 * c[14])
-        return m.levels(np.array([v[k.name] for k in m.constants]), 5)
+        return m.levels(np.array([v.get(k.name, 0.0) for k in m.constants]), 5)
     lo, up = levels(GROUND), levels(EXCITED)
     lines = []
     for i, j in m.block_pairs(lo, up):
@@ -127,6 +127,27 @@ class SyntheticSvw(unittest.TestCase):
         self.assertEqual(s.state["te"], 20000 - 10)
         self.assertTrue(len(s.simulate().lines))
 
+    def test_methoxy_and_triplet(self):
+        e = [5.2, .9, 0, 0, 0, 1.7, 0, 0, -60] + [0] * 19
+        a = [5, .8] + [0] * 22
+        s, _ = legacy.open_legacy(svw("Methoxy_Liu", a, e, (1, 0), n_par=51))
+        st = s.state["constants"]
+        self.assertEqual(s.model.name, "symmetric-top-e")
+        self.assertEqual([st["excited"][k] for k in ("E", "A", "B", "Azt", "Aso")], [1, 5.2, .9, 1.7, -60])
+        self.assertEqual(st["ground"]["E"], 0)
+        e[22], e[23], e[13] = .05, 40, .01              # an isotopologue without the threefold axis
+        s, _ = legacy.open_legacy(svw("Methoxy_Liu", a, e, (1, 0), n_par=51))
+        st = s.state["constants"]["excited"]
+        self.assertEqual([round(st[k], 9) for k in ("states", "B", "C", "dE", "e2a")],
+                         [2, .95, .85, -40, .02])
+        self.assertAlmostEqual(s.state["te"], 20020)
+        s, _ = legacy.open_legacy(svw("Diatomic Triplet Sigma (heteronuclear)",
+                                      [.7, 1e-6, 5.3, 2e-5, -.006], [.69, 0, 5.4, 0, 0], n_par=8))
+        st = s.state["constants"]["ground"]
+        self.assertEqual([st[k] for k in ("mult", "minus", "lambda", "lambdaD", "gamma")],
+                         [3, 1, 5.3, -2e-5, -.006])
+        self.assertTrue(len(s.simulate().lines))
+
     def test_bad_files(self):
         good = svw(lines=made_up_lines())
         for data in (b"", b"\x05abc", good[:-1], good + b"\0", good[:300], svw("SOCJT"),
@@ -186,6 +207,96 @@ class SyntheticAsn(unittest.TestCase):
         self.assertEqual(m.name, s.state["model"])
 
 
+class SingletStates(unittest.TestCase):
+    CODES = {800: (0, 0), 801: (0, 1), 810: (0, 1), 811: (0, 0), 10: (1, 1), 11: (1, 1), 20: (2, 2)}
+
+    def document(self, states, T=30.0, jmax=20):
+        """`states`: (energy, code, B, D, Q) of the lower and upper level and the weight, per band."""
+        g, x = ([v for s in states for v in s[k]] for k in (0, 1))
+        p = {0: T, 1: .01, 2: 0.0, 3: 0.0, 7: jmax, 8: len(states) - 1, 29: 0.0}
+        p |= {9 + k: s[2] for k, s in enumerate(states)}
+        fill = [0.0, 800.0, 1.0, 0.0, 0.0] * (20 - len(states))
+        return svw("Linear singlets bos NoLambda multistate", g + fill, x + fill, params=p, n_par=30)
+
+    def old_lines(self, states, T=30.0, jmax=20):
+        """What the old program calculates, by its own formulas: {(band, J", J'): (position, intensity)}."""
+        from specnu.core import units as U
+        from specnu.models.asymmetric_top import _cg
+        parity = {800: 1, 801: 1, 810: -1, 811: -1, 10: 1, 11: -1, 20: 1, 21: -1, 30: 1, 31: -1}
+
+        def levels(e, code, B, D, Q):
+            code = int(code)
+            lam, start = (0, {800: 0, 811: 0}.get(code, 1)) if code >= 800 else (code // 10, code // 10)
+            for J in range(start, jmax + 1, 2 if code >= 800 else 1):
+                x = J * (J + 1)
+                P = parity[code] * (-1) ** J if lam else 0
+                yield J, lam, e + B * x - D * x * x + Q * P * x
+        out = {}
+        for k, (lo, up, weight) in enumerate(states):
+            if parity[int(lo[1])] == parity[int(up[1])]:
+                continue
+            for J, l, a in levels(*lo):
+                for K, m, b in levels(*up):
+                    if abs(J - K) < 2 and abs(l - m) < 2:
+                        cg = _cg(float(J), np.array([float(l)]), m - l, float(K))[0] if K >= m else 0.0
+                        s = weight * (2 * J + 1) * np.exp(-a / U.kt(T, "cm-1")) * cg ** 2
+                        # (the old program has another factor 2K + 1, which is wrong)
+                        if s > 0:
+                            out[k, J, K] = 20000.0 + b - a, s
+        return out
+
+    def test_bands_like_the_old_program(self):
+        states = [((0, 800, .43, 0, 0), (0, 11, .41, 1e-6, -.0004), 1.0),
+                  ((62.8, 11, .442, 0, 2e-4), (100, 800, .415, 0, 0), .4),
+                  ((30.0, 11, .46, 0, 1e-4), (80, 20, .42, 0, 3e-4), .3),
+                  ((10.0, 20, .45, 0, 0), (300, 31, .43, 0, 0), .7),
+                  ((10.0, 800, .45, 0, 0), (300, 10, .43, 0, 0), .7)]      # no allowed lines
+        s, notes = legacy.open_legacy(self.document(states))
+        self.assertTrue(any("without allowed lines" in n for n in notes))
+        want = self.old_lines(states)
+        q = s.spectrum()
+        got = {}
+        for i in range(len(q)):
+            line = s.line(i)
+            k = int(line["band_name"].split()[1])
+            # the old program leaves out the factor of the frequency
+            got[k, line["lower"][0], line["upper"][0]] = line["freq"], line["intensity"] / line["freq"]
+        scale = max(v[1] for v in got.values()) / max(v[1] for v in want.values())
+        for key, (f, i) in want.items():
+            if i * scale > 2e-3 * max(v[1] for v in got.values()):
+                self.assertAlmostEqual(got[key][0], f, 8)
+                self.assertAlmostEqual(got[key][1] / scale / i, 1, 6, key)
+        self.assertLessEqual(set(got), set(want))
+
+    def test_one_band(self):
+        data = svw("Linear singlets bos NoLambda", (5.0, 0.0, 1e-3), (10.0, 0.0), types=(2, 4), te=22500.0, n_par=8,
+                   lines=[(22560.0, (3, -1), (3, 1), 60.0, 120.0, 1)])
+        s, _ = legacy.open_legacy(data)
+        self.assertEqual(len(s.state["bands"]), 1)
+        self.assertEqual(s.state["constants"]["ground"]["Lambda"], 1)
+        self.assertEqual(s.state["params"]["spin_2"], 0.0)
+
+
+class OtherStateTypes(unittest.TestCase):
+    def test_case_b(self):
+        rotor = (2.0, .4, .3, 1e-3, 2e-3, 0.0, 1e-5, 2e-6, 1e-7, 1e-8, 1e-9)
+        s, _ = legacy.open_legacy(svw("All Methoxy", rotor, rotor, types=(2, 2), params={12: 1.0}, n_par=51))
+        c = s.state["constants"]["ground"]
+        self.assertEqual([c[k] for k in ("states", "A", "Dz", "DK", "dJ", "eaa")], [1, 2.0, 1e-3, 1e-5, 1e-9, 0.0])
+
+    def test_several_vibrational_levels(self):
+        ground = (2.0, .4, .3) + (0.0,) * 47
+        excited = (1.9, .39, .29, 50.0, 1.8, .38, .28, 90.0, 1.7, .37, .27) + (0.0,) * 39
+        p = {9: 1.0, 28: 2.0, 41: 0.0, 29: .25, 35: .5}
+        s, _ = legacy.open_legacy(svw("AsySRcomplex2stsMulti", ground, excited, types=(1, 0), params=p, n_par=50))
+        rows = s._records(s.state)
+        self.assertEqual([b["name"] for b in rows], ["v = 0", "v = 1", "v = 2"])
+        self.assertEqual([b["te"] for b in rows], [20000.0, 20050.0, 20090.0])
+        self.assertEqual([b["constants"]["excited"]["A"] for b in rows], [1.9, 1.8, 1.7])
+        self.assertEqual([b["params"]["mu_a"] for b in rows], [1.0, .5, .5 ** .5])
+        self.assertEqual(len({b["share"]["ground"] for b in rows}), 1)
+
+
 @unittest.skipUnless(ROOT.is_dir(), "the old SpecView files are not on this computer")
 class RealFiles(unittest.TestCase):
     """Every old file here either opens or is refused with a message, and where the old program
@@ -204,7 +315,7 @@ class RealFiles(unittest.TestCase):
                     doc = legacy.read(data)
                     s, _ = legacy.convert(doc)
                 except InputError as e:
-                    self.assertRegex(str(e), "does not have|no model")
+                    self.assertRegex(str(e), "does not have|no model|Only the .svw")
                     continue
                 if not (doc.model.endswith("sym") or doc.model in ("Asym.Rotor(&spin-rot.)",
                                                                    "Sandhya Watson")):

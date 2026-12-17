@@ -55,6 +55,12 @@ a0 + a, which their stored energies prove. The importer tries both and keeps the
 
 Old weights w become dipole components √|w|. The old widths are HWHM already.
 
+| Methoxy_Liu, All Methoxy | `symmetric-top-e`, or `coupled-states` with asymmetry constants. B = c1 + c22, e2a = 2·c13, e2b = 2·c14, dE = −c23. Two versions with different tilts exist; the stored energies choose |
+| Diatomic Triplet Sigma (heteronuclear) | `linear-multiplet`; lambdaD has the opposite sign. Agrees to 1e-14 |
+
+Methoxy levels without Jahn-Teller terms agree to 5e-10. With them the largest difference is 2.7e-5, and one
+file has a single level that is off by 4e-4.
+
 ## How old levels are found
 
 The old labels are not reliable, so a level is identified by 2J and its stored energy. `.asn` files
@@ -64,20 +70,22 @@ named in the notes.
 
 ## Outcome for the files here
 
-80 different files open. Files of the correct old programs give the old residuals exactly. For case
+107 different files open. Files of the correct old programs give the old residuals exactly. For case
 B Watson and C1, levels move by up to 0.15 GHz without eab and 1.9 GHz with it, because of N16.
 
 These are refused with a message that names the model:
 
 | Model | Files |
 |---|--:|
-| Methoxy_Liu | 19 |
 | SOCJT | 17 |
-| Linear singlets, NoLambda multistate | 3 |
-| Linear singlets, NoLambda | 1 |
-| All Methoxy | 2 |
-| Diatomic Triplet Sigma | 1 |
-| Asym.Rotor&JT | 1 |
+
+Linear singlets: each vibrational level of the file becomes a band. The old intensities have a factor 2J' + 1 too
+much (the line strength already contains it), which specnu does not copy. `AsyMulti` states and the singlet
+`case B` become bands of `asymmetric-top`. Methoxy `.asn` lists name the state types in their header; the version
+of the tilt formula is chosen by the line positions, because such lists hold no energies.
+
+The old Methoxy program uses a wrong index for eps_ab; differences up to 4.5e-3 in files with that constant are
+its fault.
 
 `LAYOUTS` in `legacy.py` gives the numbers of constants and parameters per model. To add a model, add
 its layout there and a converter. Tests that use real files need `SPECNU_LEGACY_DIR`, or the folder

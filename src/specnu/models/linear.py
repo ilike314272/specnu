@@ -1,4 +1,11 @@
-"""Doublet states of a linear molecule: 2-Sigma, 2-Pi, 2-Delta, ..., in any Hund's case (a)-(b).
+"""Linear molecules: closed-shell states, and doublets in any Hund's case (a)-(b).
+
+`LinearSinglet` covers 1-Sigma, 1-Pi, 1-Delta, ..., and the bending levels of a linear molecule with
+Lambda as the vibrational angular momentum l. With x = J(J + 1),
+
+    E = B x - D x^2 + H x^3 +- (q x + qD x^2)/2             + for e, - for f, Lambda > 0 only
+
+`LinearDoublet` covers 2-Sigma, 2-Pi, 2-Delta, ...:
 
     H = B N^2 - D N^4 + H N^6 + gamma N.S + Aso L_z S_z
         - (p + 2q)/2 (J+ S+ + J- S-) + q/2 (J+^2 + J-^2)       (2-Pi only: Lambda doubling)
@@ -59,6 +66,25 @@ def _functions(J2, lam):
 
 
 @lru_cache(4096)
+def _singlet_dipole(J, K, lam1, minus1, lam2, minus2):
+    """As :func:`_dipole`, for singlets, between (|Lambda> +- |-Lambda>)/sqrt 2: e first."""
+    def basis(lam, minus):
+        return ([lam, -lam], np.array([[1, 1], [1, -1]]) * np.sqrt(0.5)) if lam else ([0], np.eye(1))
+    rows, U = basis(lam1, minus1)
+    cols, W = basis(lam2, minus2)
+    D = np.zeros((2, len(rows), len(cols)))
+    parallel = not (lam1 == lam2 == 0 and minus1 != minus2)
+    odd = minus1 if lam1 == 0 else minus2 if lam2 == 0 else 0
+    for i, l in enumerate(rows):
+        for k, m in enumerate(cols):
+            q = m - l
+            if abs(q) <= 1 and (q or parallel):
+                D[abs(q), i, k] = np.sqrt(2 * J + 1.0) * _cg(float(J), np.array([float(l)]), q, float(K))[0] \
+                    * (-1 if q and odd and min(l, m) < 0 else 1)
+    return tuple(real_csr(U.T @ d @ W) for d in D)
+
+
+@lru_cache(4096)
 def _dipole(J2, lam1, minus1, K2, lam2, minus2):
     """<J|D|J'> for a dipole along the axis, and for <Lambda +- 1|mu_(+-1)|Lambda> = 1."""
     rows, U = _functions(J2, lam1)
@@ -76,10 +102,84 @@ def _dipole(J2, lam1, minus1, K2, lam2, minus2):
     return tuple(real_csr(U.T @ d @ W) for d in D)
 
 
+class LinearSinglet:
+    name = "linear-singlet"
+    title = "Linear molecule, singlet states"
+    qn_names = ("J", "e/f")
+    exact_labels = True
+    spin_classes = ("Parity +", "Parity -")
+    constants = (
+        Constant("Lambda", 0, "0 for a Sigma state, 1 for Pi, 2 for Delta; or the l of a bending level",
+                 excited=1, kind="count", lo=0, hi=9),
+        Constant("minus", 0, "1 for a Sigma- state, else 0", kind="count", lo=0, hi=1),
+        Constant("B", 0.43, "Rotational constant"),
+        Constant("D", 0.0, "Centrifugal distortion"),
+        Constant("H", 0.0, "Centrifugal distortion, sixth order"),
+        Constant("q", 0.0, "Splitting of e and f levels, times J(J + 1). Not for Sigma states"),
+        Constant("qD", 0.0, "Splitting of e and f levels, times J^2 (J + 1)^2"),
+    )
+
+    def levels(self, constants, jmax):
+        c = np.asarray(constants, float)
+        lam, minus = int(c[0]), int(c[1])
+        if jmax < lam:
+            raise ValueError("J max is too low: this state has no levels up to it.")
+        J = np.repeat(np.arange(lam, int(jmax) + 1), 2 if lam else 1)
+        ef = np.tile([1, -1], len(J) // 2) if lam else np.full(len(J), -1 if minus else 1)
+        energy = self._terms(J, ef, lam) @ c[2:]
+        offset = np.arange(int(jmax) + 2) - lam
+        offset = np.maximum(offset, 0).astype(np.int64) * (2 if lam else 1)
+        one = np.eye(2 if lam else 1)
+        return Levels(J.astype(np.int32), np.column_stack([J, ef]).astype(np.int32), energy, offset,
+                      (np.empty((0, 0)),) * lam + (one,) * (int(jmax) + 1 - lam))
+
+    @staticmethod
+    def _terms(J, ef, lam):
+        """The factor of every constant from B on; the Hamiltonian is diagonal."""
+        x = J * (J + 1.0)
+        s = 0.5 * ef * (lam > 0)
+        return np.column_stack([x, -x * x, x ** 3, s * x, s * x * x])
+
+    def spin_class(self, levels):
+        """Parity (-1)^J for e, the opposite for f."""
+        return (levels.qn[:, 0] % 2) ^ (levels.qn[:, 1] < 0)
+
+    def block_pairs(self, lower, upper):
+        n = len(upper.vectors)
+        return [(j, k) for j in range(len(lower.vectors)) for k in (j - 1, j, j + 1)
+                if 0 <= k < n and len(lower.vectors[j]) and len(upper.vectors[k])]
+
+    def dipole(self, dipole, lower, upper):
+        """Adds Lambda and the Sigma- flag of both states for `operators`."""
+        return tuple(dipole) + tuple(float(v) for v in (*lower[:2], *upper[:2]))
+
+    def operators(self, lower, b_lo, upper, b_up, dipole):
+        """mu_a is the dipole for Delta Lambda = 0, mu_b = <Lambda +- 1|mu_(+-1)|Lambda> the one for
+        Delta Lambda = +-1."""
+        ops = _singlet_dipole(b_lo, b_up, *(int(x) for x in dipole[3:]))
+        return [(mu, m, 0, 0, 0) for mu, m in zip(dipole, ops) if mu]
+
+    def strengths(self, lower, b_lo, upper, b_up, dipole):
+        """Line strengths in D^2."""
+        return strengths(self.operators(lower, b_lo, upper, b_up, dipole),
+                         lower.vectors[b_lo], upper.vectors[b_up])
+
+    def derivatives(self, levels, index):
+        qn = levels.qn[np.asarray(index)]
+        out = np.zeros((len(qn), len(self.constants)))
+        out[:, 2:] = self._terms(qn[:, 0], qn[:, 1], int(levels.qn[0, 0]))
+        return out
+
+    def format_qn(self, qn):
+        return f"J={qn[0]}{'e' if qn[1] > 0 else 'f'}"
+
+
 class LinearDoublet:
     name = "linear-doublet"
     title = "Linear molecule, doublet states"
     qn_names = ("N", "e/f", "2J")
+    exact_labels = True
+    spin_classes = ("Parity +", "Parity -")
     constants = (
         Constant("Lambda", 0, "0 for a Sigma state, 1 for Pi, 2 for Delta", excited=1,
                  kind="count", lo=0, hi=9),
@@ -118,6 +218,10 @@ class LinearDoublet:
 
     def jmax_for(self, qn):
         return int((np.asarray(qn)[:, 2].max() - 1) // 2)
+
+    def spin_class(self, levels):
+        """Parity (-1)^(J - 1/2) for e, the opposite for f."""
+        return ((levels.qn[:, 2] // 2) % 2) ^ (levels.qn[:, 1] < 0)
 
     def block_pairs(self, lower, upper):
         n = len(upper.vectors)

@@ -74,12 +74,12 @@ def build(target: pathlib.Path = DLL) -> pathlib.Path:
 
         run("ml64", "/nologo", "/c", "/Fokernels_asm.obj", HERE / "kernels.asm")
         run(*CL, "/arch:AVX2", "/Fokernels.obj", HERE / "kernels.cpp")
-        for name in ("lines", "blocks"):
+        for name in ("lines", "blocks", "transport", "batch"):
             run(*CL, "/arch:AVX2", f"/Fo{name}.obj", HERE / f"{name}.cpp")
         run(*CL, "/Foruntime.obj", HERE / "runtime.cpp")
         out = pathlib.Path(tmp, DLL.name)
         run("link", "/nologo", "/DLL", "/Brepro", "/INCREMENTAL:NO", "/OPT:REF", "/OPT:ICF",
-            f"/OUT:{out}", "kernels.obj", "lines.obj", "blocks.obj",
+            f"/OUT:{out}", "kernels.obj", "lines.obj", "blocks.obj", "transport.obj", "batch.obj",
             "runtime.obj", "kernels_asm.obj", "advapi32.lib")
         part = target.with_suffix(".tmp")
         try:

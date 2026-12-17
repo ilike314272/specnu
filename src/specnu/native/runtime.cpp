@@ -221,6 +221,14 @@ EXPORT int specnu_voigt_sum(double x0, double dx, int64_t n, const double* freq,
     return voigt_sum_avx2(x0, dx, n, freq, intensity, m, doppler, lorentz, out, threads, options);
 }
 
+EXPORT int specnu_voigt_lines(double x0, double dx, int64_t n, const double* freq,
+                              const double* intensity, const double* lorentz, int64_t m, double doppler,
+                              double* out, int threads, int options) {
+    if (!cpu_ok()) return NO_AVX2;
+    if (n < 0 || m < 0 || !(doppler >= 0)) return BAD_ARGUMENT;
+    return voigt_lines_avx2(x0, dx, n, freq, intensity, lorentz, m, doppler, out, threads, options);
+}
+
 EXPORT int specnu_minmax(const double* y, int64_t n, int64_t bins, double* lo, double* hi,
                          int threads, int options) {
     if (!cpu_ok()) return NO_AVX2;
@@ -251,6 +259,26 @@ EXPORT int specnu_blocks(const Block* blocks, int64_t count, void* dsyevd, void*
     if (!cpu_ok()) return NO_AVX2;
     if (count < 0 || !dsyevd || !zheevd) return BAD_ARGUMENT;
     return blocks_avx2(blocks, count, dsyevd, zheevd, threads ? threads : p_core_threads());
+}
+
+EXPORT int specnu_sinkhorn(const double* a, int64_t m, const double* b, int64_t n, double r, int k,
+                           int iterations, double tol, double* loss, int threads) {
+    if (!cpu_ok()) return NO_AVX2;
+    if (m < 0 || n < 1 || !(r >= 0 && r < 1) || k < 1 || k > 10 || iterations < 1) return BAD_ARGUMENT;
+    return sinkhorn_avx2(a, m, b, n, r, k, iterations, tol, loss, threads ? threads : p_core_threads());
+}
+
+EXPORT int specnu_batch(const BatchState* lower, const BatchState* upper, const Pair* pairs, int64_t n_pairs,
+                        const Term* terms, const double* term_weight, int64_t n_terms, const double* trials,
+                        int64_t m, int64_t stride, double strength, double cutoff, double noise,
+                        int64_t max_lines, double x0, double dx, int64_t n, const int64_t* second,
+                        void* dsyevd, void* zheevd, double* out, int32_t* status, double* log_q,
+                        int threads) {
+    if (!cpu_ok()) return NO_AVX2;
+    if (m < 0 || n < 0 || n_pairs < 0 || !dsyevd || !zheevd) return BAD_ARGUMENT;
+    batch_avx2(lower, upper, pairs, n_pairs, terms, term_weight, n_terms, trials, m, stride, strength, cutoff,
+               noise, max_lines, x0, dx, n, second, dsyevd, zheevd, out, status, log_q, threads ? threads : p_core_threads());
+    return OK;
 }
 
 // Stops the pool; a later call starts it again. Never call this from DllMain.

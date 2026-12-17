@@ -15,7 +15,7 @@ import weakref
 import numpy as np
 
 _DLL = pathlib.Path(__file__).with_name("specnu_native.dll")
-_ABI = 2
+_ABI = 4
 _CPP, _ASM = 1, 2               # force the C++ or the MASM leaf kernels; 0 = the faster one
 _LARGE_MIN = 16 << 20           # bytes; smaller outputs gain nothing from large pages
 _BAD_ARGUMENT, _NO_AVX2, _NO_MEMORY, _NOT_SORTED, _NOT_FINITE, _TOO_MANY, _DIVERGED = range(1, 8)
@@ -43,11 +43,15 @@ def _open(path) -> tuple:
         for name, res, args in [
                 ("cpu_ok", i32, []), ("shutdown", None, []),
                 ("voigt_sum", i32, [f64, f64, i64, ptr, ptr, i64, f64, f64, ptr, i32, i32]),
+                ("voigt_lines", i32, [f64, f64, i64, ptr, ptr, ptr, i64, f64, ptr, i32, i32]),
                 ("minmax", i32, [ptr, i64, i64, ptr, ptr, i32, i32]),
                 ("lines", i32, [ptr, ptr, ptr, i64, ptr, f64, f64, f64, f64, i64, i32, i32,
                                 ptr, ptr, ptr]),
                 ("lines_copy", None, [ptr] * 6), ("lines_free", None, [ptr]),
                 ("blocks", i32, [ptr, i64, ptr, ptr, i32]),
+                ("sinkhorn", i32, [ptr, i64, ptr, i64, f64, i32, i32, f64, ptr, i32]),
+                ("batch", i32, [ptr, ptr, ptr, i64, ptr, ptr, i64, ptr, i64, i64, f64, f64, f64, i64,
+                                f64, f64, i64, ptr, ptr, ptr, ptr, ptr, ptr, i32]),
                 ("alloc", ptr, [ctypes.c_size_t, ctypes.POINTER(i32)]), ("free", None, [ptr]),
                 ("info", None, [ctypes.c_char_p, ctypes.c_size_t])]:
             fn = getattr(dll, "specnu_" + name)
@@ -123,10 +127,20 @@ def _zeros(dll, n) -> np.ndarray:
 
 
 def voigt_sum(x0, dx, n, freq, intensity, doppler, lorentz, *, _threads=0, _options=0) -> np.ndarray:
-    """Sum of unit-area Voigt profiles times `intensity` at x0 + i*dx, i < n. Widths are HWHM."""
+    """Sum of unit-area Voigt profiles times `intensity` at x0 + i*dx, i < n. Widths are HWHM;
+    `lorentz` may be an array with one for every line."""
     dll = _need()
-    x0, dx, n, doppler, lorentz = float(x0), float(dx), int(n), float(doppler), float(lorentz)
+    x0, dx, n, doppler = float(x0), float(dx), int(n), float(doppler)
     freq, intensity = _vector(freq, "freq"), _vector(intensity, "intensity")
+    each = None
+    if np.ndim(lorentz):
+        each = _vector(lorentz, "lorentz")
+        if len(each) != len(freq):
+            raise ValueError("freq and lorentz must have the same length.")
+        if not (each >= 0).all() or doppler == 0 and not (each > 0).all():
+            raise ValueError("Every line needs a width greater than 0, and none may be negative.")
+        lorentz = each.max(initial=0.0) if len(each) else 1.0
+    lorentz = float(lorentz)
     if len(freq) != len(intensity):
         raise ValueError("freq and intensity must have the same length.")
     if n < 0:
@@ -142,13 +156,20 @@ def voigt_sum(x0, dx, n, freq, intensity, doppler, lorentz, *, _threads=0, _opti
         scale = math.ldexp(1.0, max(-1000, min(1000, -math.frexp(width)[1])))
         x0, dx, freq = x0 * scale, dx * scale, freq * scale
         doppler, lorentz = doppler * scale, lorentz * scale
+        each = None if each is None else each * scale
     for _ in range(2):
-        status = dll.specnu_voigt_sum(x0, dx, n, _ptr(freq), _ptr(intensity), len(freq), doppler,
-                                      lorentz, _ptr(out), _threads, _options)
+        if each is None:
+            status = dll.specnu_voigt_sum(x0, dx, n, _ptr(freq), _ptr(intensity), len(freq), doppler,
+                                          lorentz, _ptr(out), _threads, _options)
+        else:
+            status = dll.specnu_voigt_lines(x0, dx, n, _ptr(freq), _ptr(intensity), _ptr(each),
+                                            len(freq), doppler, _ptr(out), _threads, _options)
         if status != _NOT_SORTED:
             break
         order = np.argsort(freq, kind="stable")
         freq, intensity = freq[order], intensity[order]
+        each = None if each is None else each[order]
+        out[:] = 0
     if status == _NO_MEMORY:
         raise MemoryError("Not enough memory for the line profile.")
     if status:
@@ -185,6 +206,10 @@ _TERM = np.dtype([("weight", _d), ("indptr", _p), ("indices", _p), ("data", _p),
 _BLOCK = np.dtype([("n", _i), ("count", _i), ("at", _p), ("re", _p), ("im", _p), ("e_count", _i),
                    ("e_sets", _i), ("e_at", _p), ("e_re", _p), ("e_im", _p), ("energy", _p),
                    ("vectors", _p), ("expect", _p)])
+
+
+_BATCH_BLOCK = np.dtype([("n", _i), ("count", _i), ("at", _p), ("re", _p), ("im", _p),
+                         ("degeneracy", _d), ("g_count", _i), ("g_sets", _i), ("g_at", _p), ("g_re", _p), ("g_im", _p)])
 
 
 class TooManyLines(ValueError):
@@ -258,6 +283,22 @@ def _pointers(m):
     return found
 
 
+def sinkhorn(a, b, r, k, iterations, tol, *, _threads=0) -> np.ndarray:
+    """See :func:`specnu.core.transport.sinkhorn`; in units of rho + eps/2. Rows have unit sum."""
+    dll = _need()
+    a, b = np.require(a, np.float64, "C"), _vector(b, "b")
+    if a.ndim != 2 or a.shape[1] != len(b):
+        raise ValueError("The spectra must have the same number of points.")
+    loss = np.empty(len(a))
+    status = dll.specnu_sinkhorn(_ptr(a), len(a), _ptr(b), len(b), r, k, iterations, tol, _ptr(loss),
+                                 _threads)
+    if status == _NO_MEMORY:
+        raise MemoryError("Not enough memory for the transport loss.")
+    if status:
+        raise ValueError("Bad arguments for the transport loss.")
+    return loss
+
+
 _lapack_at: dict = {}
 
 
@@ -309,3 +350,73 @@ def eigh_blocks(jobs, *, _threads=0):
     if status:
         raise np.linalg.LinAlgError("Eigenvalues did not converge")
     return out
+
+
+class BatchModel:
+    """The matrices of one or two states and the dipole operators between them, for batch.cpp.
+
+    `states` has a list of (n, at, coefficients [elements, constants], degeneracy) per state, `spin` the
+    projectors on the nuclear-spin classes for the lower blocks, [classes, n, n] each, or None. `weight`
+    gives the weight of each term as a constant part and one part for each of six dipole components: mu
+    and the columns `second` of a trial (-1 if there are none).
+    """
+
+    def __init__(self, states, spin, pairs, terms, weight, second=(-1, -1, -1)):
+        self._keep, self._states = [], []
+        self.constants = states[0][0][2].shape[1]
+        for s, blocks in enumerate(states):
+            rows = []
+            for b, (n, at, c, degeneracy) in enumerate(blocks):
+                at = self._hold(at, np.int64)
+                if c.shape != (len(at), self.constants) or len(at) and not 0 <= at.min() <= at.max() < n * n:
+                    raise ValueError("An element lies outside the matrix.")
+                g = (0, 0, 0, 0, 0)
+                if spin is not None and s == 0:
+                    G = np.asarray(spin[b])
+                    if G.ndim != 3 or G.shape[1:] != (n, n) or not 0 < len(G) <= 4:
+                        raise ValueError("A weight matrix has the wrong size.")
+                    k = np.arange(n * n, dtype=np.int64)
+                    g = (n * n, len(G), _ptr(self._hold(k, np.int64)), _ptr(self._hold(G.real.ravel())),
+                         _ptr(self._hold(G.imag.ravel())) if G.dtype.kind == "c" and c.dtype.kind == "c" else 0)
+                rows.append((n, len(at), _ptr(at), _ptr(self._hold(c.real)),
+                             _ptr(self._hold(c.imag)) if c.dtype.kind == "c" else 0, degeneracy, *g))
+            table = self._hold(np.array(rows, _BATCH_BLOCK), None)
+            self._states.append(self._hold(np.array([len(rows), self.constants, _ptr(table)], np.int64)
+                                           , np.int64))
+        self.pairs = self._hold(np.reshape(pairs, (-1, 4)), np.int64)
+        size = [[b[0] for b in blocks] for blocks in (states[0], states[-1])]
+        for i, j, first, n in self.pairs.tolist():
+            for _, m, r, c, _ in terms[first:first + n]:
+                if r + m.shape[0] > size[0][i] or c + m.shape[1] > size[1][j]:
+                    raise ValueError("The dipole operator does not fit the matrices.")
+        self._terms = terms
+        self.table = np.array([(w, *_pointers(m), m.shape[0], r, c, g) for w, m, r, c, g in terms], _TERM)
+        self.weight = self._hold(np.reshape(weight, (-1, 7)))
+        if len(self.weight) != len(terms):
+            raise ValueError("Every term needs its weights.")
+        self._second = self._hold(second, np.int64)
+        if self._second.shape != (3,) or self._second.max() >= self.constants * len(self._states):
+            raise ValueError("The columns of the second dipole are wrong.")
+
+    def _hold(self, a, dtype=np.float64):
+        a = np.require(a, dtype, "C")
+        self._keep.append(a)
+        return a
+
+    def run(self, trials, *, strength, cutoff, noise, max_lines, x0, dx, n, _threads=0):
+        """(spectra, status, logarithms of the partition functions); status 0 means that the spectrum
+        is valid."""
+        dll = _need()
+        trials = np.require(trials, np.float64, "C")
+        if trials.ndim != 2 or trials.shape[1] != self.constants * len(self._states) + 14:
+            raise ValueError("The trials have the wrong shape.")
+        out, status = np.empty((len(trials), n)), np.empty(len(trials), np.int32)
+        log_q = np.empty(len(trials))
+        failed = dll.specnu_batch(
+            _ptr(self._states[0]), _ptr(self._states[-1]), _ptr(self.pairs), len(self.pairs),
+            _ptr(self.table), _ptr(self.weight), len(self.table), _ptr(trials), len(trials),
+            trials.shape[1], strength, cutoff, noise, max_lines, x0, dx, n, _ptr(self._second), *_lapack(),
+            _ptr(out), _ptr(status), _ptr(log_q), _threads)
+        if failed:
+            raise ValueError("Bad arguments for a batch of spectra.")
+        return out, status, log_q

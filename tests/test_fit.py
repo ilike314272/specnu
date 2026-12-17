@@ -16,8 +16,8 @@ from specnu.session import InputError
 
 m = get_model("asymmetric-top")
 NAMES = [c.name for c in m.constants]
-G = np.array([5.65586966, 1.45190753, 1.15664490, 1.2e-6, 1.1e-5, 1.5e-4, 2.5e-7, 5e-6])
-E = np.array([5.31, 1.42, 1.12, 1.4e-6, 1.3e-5, 1.4e-4, 3e-7, 6e-6])
+G = np.array([5.65586966, 1.45190753, 1.15664490, 1.2e-6, 1.1e-5, 1.5e-4, 2.5e-7, 5e-6] + [0] * 7)
+E = np.array([5.31, 1.42, 1.12, 1.4e-6, 1.3e-5, 1.4e-4, 3e-7, 6e-6] + [0] * 7)
 TE = 22500.0
 ABC = NAMES[:3]
 BOTH = [("ground", n) for n in ABC] + [("excited", n) for n in ABC] + [("te", "te")]
@@ -54,7 +54,7 @@ def truth(p, g=G, e=E, te=TE):
 
 def off(c, rel=1e-3):
     """Constants moved away from the truth."""
-    return c * (1 + rel * np.array([1, -1, 1, 0, 0, 0, 0, 0]))
+    return c * (1 + rel * np.array([1, -1, 1] + [0] * 12))
 
 
 class Fit(unittest.TestCase):
@@ -187,7 +187,7 @@ class Undetermined(unittest.TestCase):
         self.assertIsNotNone(res.params[1]["error"])            # Te alone is fine
 
     def test_dk_symmetric_top_ka_zero(self):
-        g = np.array([5, 1.2, 1.2, 1e-6, 1e-5, 1e-4, 0, 0])
+        g = np.array([5, 1.2, 1.2, 1e-6, 1e-5, 1e-4] + [0] * 9)
         a = noisy(lines("rotational", 10, (1, 0, 0), lambda lo, up: lo[1] == 0, g=g), 1e-6)
         res = fit(a, [("ground", n) for n in ("B", "DJ", "DK")], "rotational", g=g)
         self.names(res, "DK")
@@ -202,7 +202,7 @@ class Undetermined(unittest.TestCase):
 
     def test_nearly_degenerate(self):
         # The sum B + C is measured well; B - C only through a tiny contribution at low J.
-        g = np.array([50, 1.2, 1.1999, 0, 0, 0, 0, 0])
+        g = np.array([50, 1.2, 1.1999] + [0] * 12)
         a = noisy(lines("rotational", 8, (1, 0, 0), lambda lo, up: lo[1] == 0, g=g), 1e-5)
         res = fit(a, [("ground", "B"), ("ground", "C")], "rotational", g=g)
         self.assertRegex(" ".join(res.warnings), "ground B(,| and) ground C")

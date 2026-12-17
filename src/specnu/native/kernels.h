@@ -3,7 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define SPECNU_ABI 2
+#define SPECNU_ABI 4
 
 // Options for specnu_voigt_sum and specnu_minmax. 0 uses the faster leaf kernel as measured on an
 // i7-12700F: MASM for far (1-3% ahead), C++ for minmax (equal on long slices, ahead on short ones).
@@ -22,6 +22,11 @@ int p_core_threads();                                       // default thread co
 // ---- kernels.cpp: compiled with /arch:AVX2, only reached after cpu_ok() ----
 int voigt_sum_avx2(double x0, double dx, int64_t n, const double* freq, const double* intensity,
                    int64_t m, double doppler, double lorentz, double* out, int threads, int options);
+// The same with a Lorentz half width for every line. Between a ladder of widths the profile is
+// interpolated, which is accurate to a few millionths of the height of a line.
+int voigt_lines_avx2(double x0, double dx, int64_t n, const double* freq, const double* intensity,
+                     const double* lorentz, int64_t m, double doppler, double* out, int threads,
+                     int options);
 void minmax_avx2(const double* y, int64_t n, int64_t bins, double* lo, double* hi, int threads,
                  int options);
 
@@ -67,6 +72,37 @@ struct Block {                  // one Hermitian matrix: H[at[k]] += re[k] + i i
 };
 // dsyevd and zheevd are those of the LAPACK that scipy has loaded.
 int blocks_avx2(const Block* blocks, int64_t count, void* dsyevd, void* zheevd, int threads);
+
+// ---- transport.cpp: compiled with /arch:AVX2 ----
+// loss[i]: distance of the spectrum a[i][0..n) from b[0..n), all of unit sum. See transport.cpp.
+int sinkhorn_avx2(const double* a, int64_t m, const double* b, int64_t n, double r, int k, int iterations,
+                  double tol, double* loss, int threads);
+
+// ---- batch.cpp: compiled with /arch:AVX2 ----
+struct BatchBlock {             // H[at[k]] = sum_c re[k][c] * constant[c], and the same for im
+    int64_t n, count;
+    const int64_t* at;
+    const double* re;           // [count][constants]
+    const double* im;           // null if real
+    double degeneracy;          // 2J + 1
+    int64_t g_count;            // elements of the projectors on the nuclear-spin classes, 0 if none
+    int64_t g_sets;             // number of classes; g_re is [g_sets][g_count]
+    const int64_t* g_at;
+    const double* g_re;
+    const double* g_im;         // null if real
+};
+struct BatchState { int64_t blocks, constants; const BatchBlock* block; };
+// A trial is a row: constants of both states (once if lower == upper), then the numbers of enum
+// Tail. term_weight is [n_terms][7]: a constant part and one part for each of six dipole components,
+// mu and the trial's columns second[0..2], which are < 0 if there are none. out is [m][n]; status has
+// one Status and log_q the logarithm of the partition function per trial.
+enum Tail { ORIGIN, KT, DOPPLER, LORENTZ, MU, LORENTZ_J = MU + 3, LORENTZ_JJ, SATURATION, SPIN,
+            TAIL = SPIN + 4 };
+void batch_avx2(const BatchState* lower, const BatchState* upper, const Pair* pairs, int64_t n_pairs,
+                const Term* terms, const double* term_weight, int64_t n_terms, const double* trials,
+                int64_t m, int64_t stride, double strength, double cutoff, double noise, int64_t max_lines,
+                double x0, double dx, int64_t n, const int64_t* second, void* dsyevd, void* zheevd,
+                double* out, int32_t* status, double* log_q, int threads);
 
 // ---- leaf kernels with a MASM version (kernels.asm) and a C++ twin ----
 // far: for each k < 16, acc[k] += sum_j w[j] * u * P(u), u = 1 / ((x[k] - f[j])^2 + coef[0]),

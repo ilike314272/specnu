@@ -202,6 +202,8 @@ def main():
         time.sleep(0.8)
         page.shot("5-accepted")
 
+    spectrum_fits(EXAMPLES["asymmetric-top.dat"][1])
+
     s = specnu.Session("spin-rotation")
     s.load_data(ROOT / "examples" / "spin-rotation.dat")
     s.update(EXAMPLES["spin-rotation.dat"][1])
@@ -217,6 +219,62 @@ def main():
                             "excited": {"Lambda": 0, "B": 0.53, "gamma": 0.02, "Aso": 0.0}}})
     with specnu.launch(s, open_browser=False, block=False) as app, browser(app.url) as page:
         page.shot("7-linear")
+
+    s = specnu.Session("linear-singlet")
+    s.update({"te": 15000.0, "params": {"temperature": 300, "jmax": 60, "mu_a": 1.0, "mu_b": 0.0,
+                                        "doppler": 0.03, "lorentz": 0.02},
+              "constants": {"ground": {"Lambda": 0, "B": 0.39}, "excited": {"Lambda": 0, "B": 0.382}},
+              "band": {"name": "Cold band"}})
+    s.add_band("Hot band")
+    s.update({"te": 14760.0, "constants": {"ground": {"B": 0.394}},
+              "band": {"energy": 240.0, "share": {"excited": "b1"}}})
+    s._undo.clear()
+    with specnu.launch(s, open_browser=False, block=False) as app, browser(app.url) as page:
+        page.shot("11-bands")
+
+
+def spectrum_fits(truth):
+    """Profile fit, automatic assignment and the level table, starting from poor constants."""
+    s = specnu.Session()
+    s.load_data(ROOT / "examples" / "asymmetric-top.dat")
+    s.update(truth)
+    c = s.state["constants"]["excited"]
+    s.update({"te": s.state["te"] - 0.7, "vary": {"excited": ["A", "B", "C"], "te": True},
+              "constants": {"excited": {k: round(c[k] * f, 3) for k, f in
+                                        (("A", 1.03), ("B", 0.98), ("C", 1.02))}}})
+    accept = ("[...document.querySelectorAll('#fit-result button')]"
+              ".find(b => b.textContent === 'Accept').click()")
+
+    def run(page, method):
+        page.js(f"(e => {{ e.value = '{method}'; e.dispatchEvent(new Event('change')); }})"
+                "(document.getElementById('method'))")
+        time.sleep(0.6)
+        page.js("document.getElementById('fit').click()")
+        time.sleep(0.4)
+        for _ in range(600):
+            if page.js("document.getElementById('job').hidden"):
+                break
+            time.sleep(0.2)
+        time.sleep(0.4)
+
+    with specnu.launch(s, open_browser=False, block=False) as app, browser(app.url, 1640, 900) as page:
+        page.range(22490, 22520)
+        page.press("#tab-fit")
+        run(page, "profile")
+        page.shot("8-profile-fit")
+        page.js(accept)
+        time.sleep(0.8)
+        run(page, "assign")
+        page.shot("9-automatic")
+        page.js(accept)
+        time.sleep(0.8)
+        page.press("#tab-levels")
+        page.js("(e => { e.value = 'Ka=1 E<60'; e.dispatchEvent(new Event('input')); e.blur(); })"
+                "(document.getElementById('table-filter'))")
+        page.js("document.getElementById('table-filter').focus()")
+        page.js("document.getElementById('table-filter').blur()")
+        time.sleep(0.6)
+        page.shot("10-levels")
 
 
 GUTTER, RIGHT = 58, 12           # margins in web/plot.js

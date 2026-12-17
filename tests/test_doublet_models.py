@@ -9,7 +9,8 @@ from specnu.session import InputError, Session
 
 SR, C1, TWO, LINEAR = (get_model(n) for n in ("spin-rotation", "spin-rotation-c1",
                                               "coupled-states", "linear-doublet"))
-SPIN = np.array([5.6, 1.45, 1.15, 1e-4, 2e-4, 3e-4, 1e-5, 2e-5, -.3, .12, .05, .2])
+SEXTIC = ("HJ", "HJK", "HKJ", "HK", "hJ", "hJK", "hK")
+SPIN = np.array([5.6, 1.45, 1.15, 1e-4, 2e-4, 3e-4, 1e-5, 2e-5, -.3, .12, .05, .2] + [0] * 7)
 
 
 def vector(model, **values):
@@ -41,16 +42,17 @@ class Derivatives(unittest.TestCase):
         d = model.derivatives(L, np.arange(len(L)))
         order = np.lexsort((L.energy, L.J))
         for k, q in enumerate(model.constants):
-            if q.kind != "energy":
+            if q.kind != "energy":      # whole numbers, and dipole components do not move levels
                 self.assertFalse(d[:, k].any())
                 continue
             step = np.zeros(len(c))
-            step[k] = h
+            size = h / max(1, np.abs(d[:, k]).max() / 100)
+            step[k] = size
             e = []
             for x in (c + step, c - step):
                 m = model.levels(x, jmax)
                 e.append(m.energy[np.lexsort((m.energy, m.J))])
-            slope = (e[0] - e[1]) / (2 * h)
+            slope = (e[0] - e[1]) / (2 * size)
             err = np.abs(slope - d[order, k]).max() / (1 + np.abs(slope).max())
             self.assertLess(err, tol, q.name)
 
@@ -59,7 +61,7 @@ class Derivatives(unittest.TestCase):
 
     def test_two_states(self):
         rng = np.random.default_rng(2)
-        more = {c.name: rng.normal() * .05 for c in TWO.constants[16:-3]}
+        more = {c.name: rng.normal() * .05 for c in TWO.constants[16:] if c.kind == "energy" and c.name not in SEXTIC}
         self.check(TWO, spin(TWO, ebc=.1, eac=.05, dE=20.0, **more))
 
     def test_linear(self):

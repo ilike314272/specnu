@@ -31,10 +31,10 @@ from urllib.parse import parse_qsl, quote, unquote
 
 import numpy as np
 
-from . import cache
+from . import cache, tables
 from .core.profile import hwhm
 from .models import get_model, list_models
-from .session import PARAMETERS, InputError, Session, SimulationError
+from .session import BAND_NUMBERS, PARAMETERS, InputError, Session, SimulationError
 
 WEB = Path(__file__).with_name("web")
 CONTENT_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
@@ -114,9 +114,15 @@ def snapshot(session: Session) -> Session:
         return snap
 
 
-def _full_range(state, lines, datasets):
+def _widths(state, lines):
+    """(smallest, largest) half width of the lines."""
     p = state["params"]
-    w = hwhm(p["doppler"], p["lorentz"])
+    w = np.ravel(p["lorentz"] if lines is None or not len(lines) else lines.lorentz)
+    return hwhm(p["doppler"], float(w.min())), hwhm(p["doppler"], float(w.max()))
+
+
+def _full_range(state, lines, datasets):
+    w = _widths(state, lines)[1]
     ends = [float(v) for x in [lines.freq if lines else ()] + [d.x for d in datasets] if len(x)
             for v in (x[0], x[-1])]
     if ends:
@@ -133,12 +139,16 @@ def state_document(session: Session) -> dict:
     with session._lock:
         state = session.state
         assignments = state.pop("assignments")
+        bands = session.band_list()
+        del state["bands"]
         model = session.model
         try:
             with _numeric():
-                result = session.simulate()
+                lines = session.spectrum()
                 assignments = session.assignments()
-            lines, warnings = result.lines, list(result.warnings)
+            title = {b["id"]: b["title"] for b in bands}
+            warnings = list(dict.fromkeys(f"{title[i]}: {w}" if len(bands) > 1 else w
+                                          for i, r in lines.results for w in r.warnings))
         except SimulationError as e:
             # The edit stands, so the page must still get the state or the user is stuck.
             lines, warnings, f = None, [str(e)], model.format_qn
@@ -154,9 +164,11 @@ def state_document(session: Session) -> dict:
             "model": {"name": model.name, "title": model.title,
                       "qn_names": list(model.qn_names),
                       "constants": [{"name": c.name, "help": c.help, "kind": c.kind}
-                                    for c in model.constants]},
+                                    for c in model.constants],
+                      "spin_classes": list(getattr(model, "spin_classes", ()))},
             "models": [{"name": k, "title": get_model(k).title} for k in list_models()],
-            "param_limits": {k: [v[1], v[2]] for k, v in PARAMETERS.items()},
+            "param_limits": {k: [v[1], v[2]] for k, v in (PARAMETERS | BAND_NUMBERS).items()},
+            "bands": bands,
             "datasets": [{"id": d.id, "name": d.name, "n": len(d.x),
                           "x_min": float(d.x[0]) if len(d.x) else None,
                           "x_max": float(d.x[-1]) if len(d.x) else None,
@@ -166,10 +178,12 @@ def state_document(session: Session) -> dict:
                       "freq_min": float(lines.freq[0]) if n else None,
                       "freq_max": float(lines.freq[-1]) if n else None,
                       "max_intensity": float(lines.intensity.max()) if n else None,
-                      "full_lo": lo, "full_hi": hi,
+                      "full_lo": lo, "full_hi": hi, "width": _widths(state, lines)[0],
                       "rms": math.hypot(*res) / math.sqrt(len(res)) if res else None,
                       "warnings": warnings},
-            "fit": session.fit_readiness(),
+            "fit": session.fit_readiness() | {
+                "varied": [[*k, state["band"]["id"]][:3] for k in session.varied()],
+                "inputs": {"lines": session.fingerprint(True), "spectrum": session.fingerprint()}},
         }
 
 
@@ -197,29 +211,39 @@ def _with_neighbours(d, lo, hi, bins):
             for p, mid in ((d.x, x), (d.y, low), (d.y, high))]
 
 
+def _labels(session, lines, at) -> list[str]:
+    """Names of the lines `at` of a spectrum, with the band if there are several."""
+    bands = {b["id"]: b for b in session.band_list()}
+    out = np.empty(len(at), object)
+    for k, (bid, r) in enumerate(lines.results):
+        mine = np.flatnonzero(lines.band[at] == k)
+        i, f = lines.index[at[mine]], get_model(bands[bid]["model"]).format_qn
+        end = f", {bands[bid]['title']}" if len(bands) > 1 else ""
+        out[mine] = [f"{f(u)} <- {f(v)}{end}" for u, v in zip(
+            r.upper.qn[r.lines.upper[i]].tolist(), r.lower.qn[r.lines.lower[i]].tolist())]
+    return out.tolist()
+
+
 def view_document(session: Session, lo: float, hi: float, bins: int) -> dict:
     s = snapshot(session)
     with _numeric():
         low, high = s.trace(lo, hi, bins)
-    r, f = s.simulate(), s.model.format_qn
-    a, b = np.searchsorted(r.lines.freq, lo), np.searchsorted(r.lines.freq, hi, "right")
-    strength = r.lines.intensity[a:b]
+    r = s.spectrum()
+    a, b = np.searchsorted(r.freq, lo), np.searchsorted(r.freq, hi, "right")
+    strength = r.intensity[a:b]
     if len(strength) > MAX_LABELS:
         top = np.argpartition(-strength, MAX_LABELS)[:MAX_LABELS]
     else:
         top = np.arange(len(strength))
     top = a + top[np.argsort(-strength[top], kind="stable")]        # strongest first
-    upper = r.upper.qn[r.lines.upper[top]].tolist()
-    lower = r.lower.qn[r.lines.lower[top]].tolist()
     data = []
     for d in s.datasets:
         x, ymin, ymax = _with_neighbours(d, lo, hi, bins)
         data.append({"id": d.id, "x": x, "min": ymin, "max": ymax})
     return {"revision": s.revision, "lo": lo, "hi": hi, "bins": bins,
             "min": low.tolist(), "max": high.tolist(),
-            "lines": {"freq": r.lines.freq[top].tolist(),
-                      "intensity": r.lines.intensity[top].tolist(),
-                      "label": [f"{f(u)} <- {f(v)}" for u, v in zip(upper, lower)],
+            "lines": {"freq": r.freq[top].tolist(), "intensity": r.intensity[top].tolist(),
+                      "label": _labels(s, r, top),
                       "total": int(b - a)},
             "data": data}
 
@@ -257,28 +281,48 @@ def export(session: Session, kind: str, query: dict) -> Reply:
     if kind not in ("spectrum", "lines", "assignments"):
         raise HttpError(404, "There is no such export.", "kind")
     s = snapshot(session)
-    units, names = s.state["units"], s.model.qn_names
+    units, bands = s.state["units"], s.band_list()
+    names = list(dict.fromkeys(n for b in bands for n in get_model(b["model"]).qn_names))
     qn = [f"{side}_{n}" for side in ("upper", "lower") for n in names]
+    several = len(bands) > 1
+
+    def own(b, *levels):
+        """The quantum numbers of a band in the columns that all bands have together."""
+        at = [names.index(n) for n in get_model(b["model"]).qn_names]
+        out = []
+        for level in levels:
+            row = [""] * len(names)
+            for k, v in zip(at, level):
+                row[k] = v
+            out += row
+        return out
     if kind == "spectrum":
-        lo, hi = _range(query, *_full_range(s.state, s.simulate().lines, s.datasets))
+        lo, hi = _range(query, *_full_range(s.state, s.spectrum(), s.datasets))
         points = _integer(query, "points", 2000, 2, 4_000_000)
         with _numeric():
             x, y = s.profile(lo, hi, points)
         text = "".join(map("%.15g\t%.9g\n".__mod__, zip(x.tolist(), y.tolist())))
         return Reply(text.encode(), "text/plain; charset=utf-8", f"{title}-spectrum.txt")
     if kind == "lines":
-        r = s.simulate()
-        up, lo = r.upper.qn[r.lines.upper], r.lower.qn[r.lines.lower]
-        body = _csv([f"frequency_{units}", "intensity_cm_per_molecule", *qn,
-                     f"lower_energy_{units}"],
-                    zip(r.lines.freq.tolist(), r.lines.intensity.tolist(),
-                        *up.T.tolist(), *lo.T.tolist(),
-                        r.lower.energy[r.lines.lower].tolist()))
+        q, known = s.spectrum(), {b["id"]: b for b in bands}
+        parts = [(known[bid], r, r.upper.qn.tolist(), r.lower.qn.tolist()) for bid, r in q.results]
+
+        def rows():
+            for f, y, k, i in zip(q.freq.tolist(), q.intensity.tolist(), q.band.tolist(), q.index.tolist()):
+                b, r, upper, lower = parts[k]
+                u, v = r.lines.upper[i], r.lines.lower[i]
+                yield [f, y, *own(b, upper[u], lower[v]), float(r.lower.energy[v]),
+                       *([b["title"]] if several else [])]
+        body = _csv([f"frequency_{units}", "intensity_cm_per_molecule", *qn, f"lower_energy_{units}",
+                     *(["band"] if several else [])], rows())
     else:
+        rows = []
+        for b in bands:
+            s.select_band(b["id"])
+            rows += [[*own(b, a["upper"], a["lower"]), a["observed"], a["calc"], a["residual"], a["weight"],
+                      int(a["active"]), *([b["title"]] if several else [])] for a in s.assignments()]
         body = _csv([*qn, f"observed_{units}", f"calculated_{units}", f"residual_{units}",
-                     "weight", "active"],
-                    ([*a["upper"], *a["lower"], a["observed"], a["calc"], a["residual"],
-                      a["weight"], int(a["active"])] for a in s.assignments()))
+                     "weight", "active", *(["band"] if several else [])], rows)
     return Reply(body, "text/csv; charset=utf-8", f"{title}-{kind}.csv")
 
 
@@ -363,6 +407,29 @@ def _redo(q):
     return _state(q)
 
 
+def _add_band(q):
+    d = _object(q.body, "name")
+    q.session.add_band(d.get("name") or "")
+    return _state(q)
+
+
+def _edit_band(q):
+    """Select a band, or switch it on or off."""
+    d = _object(q.body, "select", "on")
+    if not all(type(v) is bool for v in d.values()):
+        raise InputError("Expected true or false.", "band")
+    if "on" in d:
+        q.session.switch_band(q.arg, d["on"])
+    if d.get("select"):
+        q.session.select_band(q.arg)
+    return _state(q)
+
+
+def _remove_band(q):
+    q.session.remove_band(q.arg)
+    return _state(q)
+
+
 def _view(q):
     return view_document(q.session, *_range(q.query),
                          _integer(q.query, "bins", 1500, 2, MAX_BINS))
@@ -391,7 +458,9 @@ def _near(q):
 
 
 def _assign(q):
-    d = _object(q.body, "lower", "upper", "observed", "snap")
+    d = _object(q.body, "lower", "upper", "observed", "snap", "band")
+    if d.get("band") is not None:
+        q.session.select_band(d["band"])
     n = len(q.session.model.qn_names)
     for k in ("lower", "upper"):
         v = d.get(k)
@@ -433,6 +502,142 @@ def _fit(q):
     return {"fit": result.to_dict(), "summary": result.summary()}
 
 
+class Job:
+    """A long fit in its own thread. The page asks for its progress."""
+
+    def __init__(self, server, kind, work):
+        self.kind, self.cancel = kind, threading.Event()
+        self.stage, self.fraction, self.loss = "start", None, None
+        self.result = self.error = None
+        self.started, self.ended = time.monotonic(), None
+        if server.closing.is_set():
+            self.cancel.set()
+        self._server, self._work = server, work
+        self.thread = threading.Thread(target=self._run, name=f"specnu-{kind}", daemon=True)
+
+    def _run(self):
+        try:
+            with _numeric():
+                r = self._work(self)
+            self.result = {"result": r.to_dict(), "summary": r.summary()}
+        except (InputError, SimulationError) as e:
+            self.error = {"message": str(e), "field": getattr(e, "field", None)}
+        except Exception as e:                              # shown on the page, not lost in a thread
+            traceback.print_exc()
+            self.error = {"message": f"The fit failed: {e}", "field": None}
+        finally:
+            self.ended = time.monotonic()
+            self._server.fitting.release()
+
+    def document(self) -> dict:
+        return {"kind": self.kind, "running": self.ended is None, "stage": self.stage,
+                "fraction": self.fraction, "loss": self.loss,
+                "seconds": (self.ended or time.monotonic()) - self.started,
+                "cancelled": self.cancel.is_set(), "error": self.error, **(self.result or {})}
+
+
+def _start(q, kind, work):
+    if not q.server.fitting.acquire(blocking=False):
+        raise HttpError(409, "A fit is already running.", "fit")
+    try:
+        q.server.job = job = Job(q.server, kind, work)
+        job.thread.start()
+    except BaseException:
+        q.server.fitting.release()
+        raise
+    return job.document()
+
+
+def _part(d) -> dict:
+    """The optional range of the data that a fit uses."""
+    out = {k: None if d.get(k) is None else _float(d[k], k) for k in ("lo", "hi")}
+    if None not in out.values() and not out["hi"] > out["lo"]:
+        raise InputError("The range needs hi > lo.", "hi")
+    if not isinstance(d.get("data"), (str, type(None))):
+        raise InputError("Expected the id of a data set.", "data")
+    return out | {"data": d.get("data")}
+
+
+def _bounds(q):
+    d = _object(q.body, "keys")
+    with _malformed():
+        keys = None if d.get("keys") is None else [tuple(str(x) for x in k) for k in d["keys"]]
+        if keys is not None and not all(len(k) in (2, 3) for k in keys):
+            raise ValueError
+        found = q.session.profile_bounds(keys)
+    return {"bounds": [{"state": k[0], "name": k[1], "lo": a, "hi": b} | ({"band": k[2]} if len(k) > 2 else {})
+                       for k, (a, b) in found.items()]}
+
+
+def _profile_fit(q):
+    d = _object(q.body, "bounds", "seed", "loss", "lo", "hi", "data")
+    rows = d.get("bounds")
+    if not isinstance(rows, list) or not rows or not all(isinstance(r, dict) for r in rows):
+        raise InputError("Choose at least one parameter to fit.", "bounds")
+    bounds = {}
+    for r in rows:
+        key = str(r.get("state")), str(r.get("name"))
+        key += () if r.get("band") is None else (str(r["band"]),)
+        where = ".".join(key)
+        bounds[key] = _float(r.get("lo"), where), _float(r.get("hi"), where)
+    seed = _integer(d, "seed", 0, 0, 2 ** 32 - 1)
+    loss, part = d.get("loss", "sinkhorn"), _part(d)
+    if loss not in ("sinkhorn", "wasserstein"):
+        raise InputError("The loss must be sinkhorn or wasserstein.", "loss")
+
+    def work(job):
+        def progress(stage, fraction, loss):
+            job.stage, job.fraction = stage, float(fraction)
+            job.loss = float(loss) if loss is not None and math.isfinite(loss) else None
+        return q.session.fit_profile(bounds, seed=seed, loss=loss, progress=progress,
+                                     cancel=job.cancel, **part)
+    return _start(q, "profile", work)
+
+
+def _auto_assign(q):
+    d = _object(q.body, "tolerance", "lo", "hi", "data")
+    tolerance = None if d.get("tolerance") is None else _float(d["tolerance"], "tolerance")
+    part = _part(d)
+
+    def work(job):
+        def progress(number, lines):
+            job.stage, job.fraction = f"round {number}, {lines} lines", None
+        return q.session.auto_assign(tolerance=tolerance, progress=progress, cancel=job.cancel, **part)
+    return _start(q, "assign", work)
+
+
+def _job(q):
+    job = q.server.job
+    return {"kind": None, "running": False} if job is None else job.document()
+
+
+def _cancel_job(q):
+    if q.server.job is not None:
+        q.server.job.cancel.set()
+    return _job(q)
+
+
+def _table(q):
+    get = q.query.get
+    options = {"filter": get("filter", "")[:500], "sort": get("sort", ""),
+               "descending": get("descending", "0") == "1"}
+    s = snapshot(q.session)
+    text = get("format") == "tsv"
+    options |= {"offset": 0 if text else _integer(q.query, "offset", 0, 0, 10 ** 9),
+                "limit": None if text else _integer(q.query, "limit", 200, 1, 2000)}
+    if q.arg == "lines":
+        table, name = tables.lines(s, **options | {"sort": options["sort"] or "nu"}), "lines"
+    elif q.arg in ("ground", "excited"):
+        table, name = tables.levels(s, q.arg, **options), f"levels-{q.arg}"
+    else:
+        raise HttpError(404, "There is no such table.", "table")
+    if text:
+        title = s.state["title"].strip()[:80] or "specnu"
+        return Reply(tables.to_tsv(table).encode(), "text/tab-separated-values; charset=utf-8",
+                     f"{title}-{name}.tsv")
+    return table | {"revision": s.revision}
+
+
 def _accept(q):
     q.session.accept()
     return _state(q)
@@ -465,6 +670,8 @@ ROUTES = {
     "update": {"POST": (_update, MAX_JSON)},
     "undo": {"POST": (_undo, MAX_JSON)},
     "redo": {"POST": (_redo, MAX_JSON)},
+    "bands": {"POST": (_add_band, MAX_JSON)},
+    "band/": {"POST": (_edit_band, MAX_JSON), "DELETE": (_remove_band, MAX_JSON)},
     "view": {"GET": (_view, 0)},
     "data": {"POST": (_add_data, MAX_FILE)},
     "data/": {"DELETE": (_remove_data, MAX_JSON)},
@@ -474,6 +681,12 @@ ROUTES = {
     "assignments/remove": {"POST": (_remove_assignments, MAX_JSON)},
     "fit": {"POST": (_fit, MAX_JSON)},
     "fit/accept": {"POST": (_accept, MAX_JSON)},
+    "fit/bounds": {"POST": (_bounds, MAX_JSON)},
+    "fit/profile": {"POST": (_profile_fit, MAX_JSON)},
+    "fit/assign": {"POST": (_auto_assign, MAX_JSON)},
+    "fit/job": {"GET": (_job, 0)},
+    "fit/cancel": {"POST": (_cancel_job, MAX_JSON)},
+    "table/": {"GET": (_table, 0)},
     "open": {"POST": (_open, MAX_FILE)},
     "cache": {"GET": (_cache_info, 0)},
     "cache/clear": {"POST": (_clear_cache, MAX_JSON)},
@@ -631,6 +844,7 @@ class Server(ThreadingHTTPServer):
         self.session = session
         self.token = secrets.token_urlsafe(32)
         self.fitting, self.closing = threading.Lock(), threading.Event()
+        self.job: Job | None = None
         self.files = {f"/{p.name}": p for p in WEB.glob("*")
                       if p.suffix in CONTENT_TYPES and p.is_file()
                       and (p.suffix != ".html" or p.name == "index.html")}
@@ -727,6 +941,8 @@ class App:
             if not self._closed:
                 self._closed = True
                 self._server.closing.set()      # ends a running fit
+                if self._server.job is not None:
+                    self._server.job.cancel.set()
                 self._server.shutdown()
                 self._server.server_close()
                 self._server.drop_connections()

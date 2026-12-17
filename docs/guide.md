@@ -74,7 +74,7 @@ Yours will differ a little, because you chose other lines. Click **Save** to kee
 
 | Where | What |
 |---|---|
-| Left | Units, mode, model, constants, temperature, line widths, loaded data |
+| Left | Units, mode, bands, model, constants, temperature, line widths, loaded data |
 | Middle | The plot. Use **Overlay** to draw data and simulation on top of each other |
 | Right, or below on a narrow window | Assignments and fit |
 | Bottom | Cursor position, number of lines, rms of the active assignments, saved calculations |
@@ -84,12 +84,130 @@ Yours will differ a little, because you chose other lines. Click **Save** to kee
 | Name | Meaning |
 |---|---|
 | Temperature | Sets which levels are populated |
-| J max | Highest J calculated. A warning appears if it is too low for the temperature |
+| J max | Highest J calculated, up to 2000 if your memory allows it. A warning appears if it is too low for the temperature |
 | Doppler, Lorentz HWHM | Half widths at half maximum of the two parts of the line shape |
 | Cutoff | Lines weaker than this fraction of the strongest are left out |
 | Dipole µa, µb, µc | Strength of a-, b- and c-type lines, in debye |
+| Saturation, Lorentz × J′ | For lines of unequal width. Click **Saturation and widths that depend on J** to see them, and read [the formulas](models.md#intensity-and-line-shape) |
+
+The **Method** list on the **Fit** tab offers three ways to fit:
+
+| Method | Use it when |
+|---|---|
+| Fit the assigned lines | You have assigned lines yourself |
+| Assign lines automatically, then fit | The simulation is already within a few line widths |
+| Fit the whole spectrum | The constants are only roughly known, or lines overlap |
 
 ## How to…
+
+### Put several bands into one spectrum
+
+![A cold band and a hot band that share their upper state](pictures/11-bands.png)
+
+1. Click **Add band**. It makes a copy of the band you were working on and selects it.
+2. Give it a name and change what is different: its model, constants, Te or dipole.
+3. Choose **same as …** under **Lower state** or **Upper state** if both bands have that state in common. Its
+   constants then stay equal, and a fit treats them as one.
+
+Click a band in the list to edit it. The constants, the assignments and the tables always belong to the
+selected band; the plot shows all of them. Untick a band to leave it out of the spectrum and the fits.
+
+| To add | Set |
+|---|---|
+| Another band from the same lower state | **Lower state**: same as the first band |
+| A hot band | **Energy of lower state**: how far it lies above the lower state of the first band. Keep the species number |
+| Another isotopologue | **Weight**: its abundance, such as 0.011 for one ¹³C. Give it its own **Species** number |
+
+Temperature, J max, cutoff, Doppler width and saturation are the same for all bands. Every fit uses the lines
+of all bands that are ticked, so assign lines in each of them.
+
+### Fit the whole spectrum
+
+This needs no assignments.
+
+![Search bounds on the right, with the result below them](pictures/8-profile-fit.png)
+
+1. Tick the constants to fit, as for any fit.
+2. On the **Fit** tab, set **Method** to **Fit the whole spectrum**.
+3. Check the **search bounds**. specnu suggests 5 % around each constant and 2 cm⁻¹ around Te, or more for
+   broad lines. The true value must lie between them. Narrower bounds are faster and safer.
+4. Use **Also fit** to add the temperature, a line width, a dipole component, a spin weight, or the weight
+   of a band. Up to 20 parameters can be fitted at once. Keep at least one dipole component fixed, and one
+   spin weight: a spectrum only tells their ratios.
+5. Click **Fit**. It takes about 10 seconds for four constants, and two to four minutes for 15 parameters.
+   You can keep working, or click **Cancel**.
+
+What happens meanwhile:
+
+1. **Search.** Thousands of spectra between the bounds are compared with the measured one. The comparison
+   measures how far signal would have to be moved to turn one spectrum into the other (the Sinkhorn or
+   Wasserstein distance). So it notices that a line is *near* its peak, where a normal fit sees nothing
+   until they overlap.
+2. **Refine.** The best candidates are fitted to the measured points.
+3. **Measure the errors.** Nested sampling maps all values that fit the data, and gives the mean, the
+   error, and the probability of each solution if there are several.
+
+Check the answer as you would any fit:
+
+- **Look at the plot** after Accept. Undo brings the old values back.
+- **Change the seed** and fit again. The seed sets the random numbers: the same seed repeats the same
+  search, another one is an independent check. Both should agree within the errors.
+- **"Ends at one of its bounds"** means the true value may lie outside. Widen them.
+- **"Misses the measured one by more than the noise"** means something is missing from the model, such as
+  foreign lines, another line width or temperature. Fit those too, or use **Visible range only**.
+
+**How good is it on real spectra?** It was tried on three jet-cooled spectra of 2-butoxy and 2-pentoxy
+radicals, which are full of overlapping lines, with 15 parameters each. The agreement (the correlation of
+calculated and measured spectrum) rose from 0.59–0.73 with the constants of the old fits to 0.87–0.91.
+But several constants ran to their bounds, and specnu said so. Treat such a result as a better starting
+point for assigning lines, not as final constants.
+
+### Assign lines automatically
+
+![Lines assigned automatically, with how many were expected](pictures/9-automatic.png)
+
+Bring the simulation close first, by hand or with a whole-spectrum fit. Then click **Assign
+automatically…** under the assignments, and **Assign**. specnu first improves the ticked constants on the
+spectrum itself. Then it matches peaks that are mostly due to one line, fits the constants, and repeats this
+with more lines and a smaller tolerance. A match that does not fit in with the others is left out. Lines you
+assigned yourself stay as they are.
+
+Read the sentence above the table. Of the lines that should be visible alone, nearly all must have a peak,
+and many more than would by chance. If the first round finds too few lines, enter a larger **Tolerance**.
+
+**Crowded spectra.** In simulated tests with up to 400 foreign lines among 650, no line was assigned
+wrongly, but fewer lines were assigned. In real spectra where nearly every peak is a blend, too few lines stand
+alone. specnu then says so, improves the constants on the spectrum as a whole, and assigns only the few
+lines that are clear, or none.
+
+### Find a level or a line
+
+![The level table with a filter](pictures/10-levels.png)
+
+Open the **Levels** tab and choose lower levels, upper levels or lines. Click a column to sort, a level to
+list its lines, or a line to see it in the plot. **Download** saves all rows that pass the filter.
+
+| Filter | Shows |
+|---|---|
+| `J<=5 Ka=1` | Both conditions hold |
+| `Ka=0..2` | A range |
+| `J=3/2` | Half-integer values, also where the column is 2J |
+| `E<100` | Levels below 100, in the units of the page |
+| `J''=2 dJ=1` | Lines from J = 2 up to J = 3. `'` is the upper level, `''` the lower one, `d` the change |
+| `int>0.1` | Lines with more than a tenth of the strongest one's intensity |
+
+### Set nuclear-spin weights
+
+If a molecule has equivalent nuclei, some levels count more than others. Enter the **spin weights**
+at the end of the parameters. Only their ratios matter. Examples:
+
+- Two equivalent hydrogen atoms: 1 and 3. Which levels get which depends on the symmetry axis of the
+  molecule and of the state. For H₂O in its ground state, levels with Ka + Kc even have 1, the others 3.
+- A methoxy-like symmetric top with three equivalent H atoms: A1 and A2 levels 2, E levels 1 each, because the
+  E levels come in pairs that are listed separately.
+- A linear molecule with two equivalent nuclei without spin, such as ¹⁶O₂: 0 for one of the parities.
+
+The weights apply to the lower level of each line. Models without symmetry have none.
 
 ### Load my own data
 
@@ -118,7 +236,8 @@ different names; Undo brings them back.
 
 For a radical without a plane of symmetry choose **Doublet, no symmetry**, for two electronic states
 close together **Two coupled doublet states**, and for a linear one **Linear molecule, doublet
-states**. [Models](models.md) explains their constants. Constants without a tick box, such as
+states**. Linear molecules without electron spin have **Linear molecule, singlet states**. Triplets and higher spins have the models **… any spin**, and methoxy-like radicals have
+**Symmetric top, doublet E state**. [Models](models.md) explains their constants. Constants without a tick box, such as
 `Lambda` or the number of states, choose what is calculated and cannot be fitted.
 
 ![A 2-Pi to 2-Sigma band of a linear radical](pictures/7-linear.png)
@@ -199,16 +318,30 @@ than ticked constants.
 one, or assign lines with other quantum numbers. DK, for example, needs lines with several values
 of Ka.
 
+**A fit says that levels crossed.** Two levels with the same symmetry passed each other while the
+constants changed. specnu follows each level by its wave function, so your assignment stays with the right
+level, and the new name is entered when you accept.
+
+**The whole-spectrum fit finds something wrong.** Check temperature and line widths first: they must be
+roughly right, or be fitted too. Then narrow the bounds, or fit fewer constants at first.
+
 **The fit makes it worse.** Look for one wrong assignment: the row with the largest Obs − calc.
 Undo, untick it, and fit again.
 
-**My old SpecView file is refused.** specnu does not have every old model. See the
+**My old SpecView file is refused.** specnu opens files of every model except SOCJT. See the
 [list](models.md#old-specview-models).
+
+**"J max … needs about … GB of memory".** The message says which J max would fit. Close other programs, or
+lower it.
+
+**A dipole such as m2a has no tick box.** Dipoles change intensities, not positions, so assigned lines cannot
+determine them. Choose them under **Also fit** for a whole-spectrum fit.
 
 **My data file is refused.** The message says why. Commas are refused when they could be either decimal
 signs or separators; export the file with decimal points instead.
 
 **It is slow.** Build the compiled part once with `python -m specnu.native.build`, and do not set J max
-higher than the warning asks for. `python -m specnu.bench` shows what your computer can do.
+higher than the warning asks for. A whole-spectrum fit needs the compiled part: without it, it can take an
+hour instead of seconds. `python -m specnu.bench` shows what your computer can do.
 
 **"No module named specnu".** Run `pip install -e .` in the specnu folder first.

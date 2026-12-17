@@ -33,17 +33,27 @@ To try it with the example data:
 python -m specnu examples/asymmetric-top.dat
 ```
 
+![A whole-spectrum fit: search bounds and the constants found](docs/pictures/8-profile-fit.png)
+
 Then follow the [five-minute tutorial](docs/guide.md).
 
 ## What you can do
 
-- **Simulate** asymmetric tops, radicals with spin-rotation coupling, two coupled electronic states,
-  and linear radicals. The plot follows as you change a constant.
+- **Simulate** asymmetric tops, radicals, triplets and higher spins, two coupled electronic states,
+  degenerate states of symmetric tops such as methoxy, and linear molecules. The plot follows as you
+  change a constant.
+- **Combine several bands** in one spectrum: hot bands, isotopologues, or bands that share a state. One
+  fit uses the lines of all of them.
+- **Fit the whole spectrum** without assigning a line. You give search bounds; specnu compares
+  thousands of spectra, then tells you the constants with their errors.
+- **Assign automatically.** specnu matches lines to peaks and says how convincing the result is.
 - **Open old SpecView files** (`.svw` and `.asn`). specnu checks them against its own calculation and
   tells you what differs.
 - **Compare** with measured spectra from two-column text files, in cm⁻¹, MHz, GHz or nm.
 - **Assign** lines with two clicks. The second click snaps to the nearest peak.
 - **Fit** constants, with their errors and a warning when the lines cannot determine one.
+- **Look up levels and lines** in tables with filters such as `J<=5 Ka=1`.
+- **Set nuclear-spin weights** for molecules with equivalent nuclei.
 - **Save** everything in one project file, and undo any step.
 - **Use it from Python**, with or without the web page.
 
@@ -64,6 +74,6 @@ Then follow the [five-minute tutorial](docs/guide.md).
   run `python -m specnu.native.build` once. It needs a CPU with AVX2 and FMA. Without it specnu
   uses numpy, with the same results.
 - specnu does not use the graphics card.
-- Most old SpecView files open, but not those of every model. See
+- Old SpecView files open for every model except SOCJT. See
   [Models](docs/models.md#old-specview-models).
 - To run the tests: `python -m unittest`. To measure the speed: `python -m specnu.bench`

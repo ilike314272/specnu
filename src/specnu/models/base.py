@@ -15,8 +15,8 @@ class Constant:
     default: float              # cm-1
     help: str = ""
     excited: float | None = None    # default for the excited state, if different
-    kind: str = "energy"        # "energy" follows the units; "number" and "count" (an integer
-    lo: float = -1e30           # from lo to hi) do not, and cannot be fitted
+    kind: str = "energy"        # "energy" follows the units; "dipole", in debye, does not and can only
+    lo: float = -1e30           # be fitted to a whole spectrum; "count", an integer from lo to hi, never
     hi: float = 1e30
 
 
@@ -48,5 +48,10 @@ class Model(Protocol):
     # models whose constants include further dipole components.
     # Optional: jmax_for(qn) -> int, the smallest jmax containing these levels. Needed only
     # if the model has no quantum number called "J" that jmax limits directly.
+
+    # Optional: spin_classes, up to 4 names, and spin_class(levels) -> index into them per level:
+    # the symmetry classes that may have different nuclear-spin weights.
+    # Optional: exact_labels = True if the quantum numbers never change hands between levels that
+    # avoid each other. Otherwise a fit follows the levels by their eigenvectors.
 
     def format_qn(self, qn: np.ndarray) -> str: ...
