@@ -37,11 +37,11 @@ import numpy as np
 import scipy.sparse as sp
 
 from ..core.blas import one_thread
-from ..core.blocks import real_csr, solve_blocks, strengths
+from ..core.blocks import real_csr, strengths
 from ..core.types import Levels
 from .asymmetric_top import QUARTIC, SEXTIC, _cg
 from .base import Constant
-from .doublet import (ELECTRONIC, _EPS, _OperatorModel, _Pattern, _angular, _clean, _dipole, _electronic,
+from .doublet import (ELECTRONIC, _OperatorModel, _Pattern, _angular, _clean, _dipole, _electronic,
                       _in_real_basis, _ranks, _real_basis, _spin_rotation_constants, _terms)
 
 _MULT = Constant("mult", 3, "Multiplicity 2S+1: 1 for a singlet, 2 for a doublet, 3 for a triplet",

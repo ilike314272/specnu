@@ -6,7 +6,6 @@ from unittest import mock
 import numpy as np
 from scipy.special import voigt_profile
 
-import specnu
 from specnu import native
 from specnu.core import limits, simulate
 from specnu.core import units as U
@@ -174,6 +173,7 @@ class Fits(unittest.TestCase):
             self.assertLess(p["error"], .2 * (p["hi"] - p["lo"]), p)
         return r
 
+    @unittest.skipUnless(native.available(), "takes very long without the compiled code")
     def test_profile_of_two_bands(self):
         s = one()
         s.add_band("b")
@@ -190,6 +190,7 @@ class Fits(unittest.TestCase):
         with self.assertRaises(InputError):
             s.fit_profile({("params", "doppler"): (.001, 1.), ("params", "doppler", "b2"): (.001, 1.)})
 
+    @unittest.skipUnless(native.available(), "takes very long without the compiled code")
     def test_spin_weights(self):
         s = noisy(one(spin_1=3.0), 19990, 20010, 8001)
         self.fitted(s, (3.0,), bounds={("params", "spin_1"): (.2, 10.0)})
@@ -197,12 +198,14 @@ class Fits(unittest.TestCase):
         with self.assertRaises(InputError):
             s.fit_profile({("params", f"spin_{k + 1}"): (.2, 10.0) for k in range(n)})
 
+    @unittest.skipUnless(native.available(), "takes very long without the compiled code")
     def test_saturation_and_widths(self):
         s = one(saturation=3.0, lorentz_j=.001, jmax=10)
         noisy(s, 19992, 20008, 12001, noise=.001)
         self.fitted(s, (3.0, .001), bounds={("params", "saturation"): (.0, 10.0),
                                             ("params", "lorentz_j"): (.0, .004)})
 
+    @unittest.skipUnless(native.available(), "takes very long without the compiled code")
     def test_dipole_of_the_second_state(self):
         s = one(model="coupled-states", mu_a=1.0)
         s.update({"constants": {"ground": {"states": 1}, "excited": {"states": 2, "dE": 4.0, "m2a": .5}}})

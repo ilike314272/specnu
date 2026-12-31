@@ -347,7 +347,8 @@ export class Plot {
     // One power of ten for the whole axis keeps labels short for values such as 5e-19.
     const e = Math.floor(Math.log10(Math.max(Math.abs(lo), Math.abs(hi)))), p = e > 3 || e < -2 ? e : 0;
     const step = niceStep(hi - lo, clamp(Math.floor((b - a) / 45), 1, 6));
-    const dec = clamp(decimalsFor(step) + p, 0, 8);
+    // decimals of the scaled step: for 5e-16 the step itself would need more than 15
+    const dec = clamp(decimalsFor(step / 10 ** p), 0, 8);
     g.textAlign = 'right'; g.textBaseline = 'middle';
     for (let k = Math.ceil(lo / step); k * step <= hi; k++) {
       const py = Math.round(y(k * step)) + 0.5;

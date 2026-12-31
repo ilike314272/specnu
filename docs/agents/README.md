@@ -5,14 +5,15 @@ rotationally resolved molecular spectra. These documents plan its replacement: a
 cross-platform Python library, `specnu`, that you import and run to open a local
 web UI, in the style of Jupyter or Gradio.
 
-**Status (2026-12-16):** `python -m specnu` simulates, loads data, assigns, fits and saves, with eight
-models: asymmetric top, three doublet models, linear doublets, two models of any spin, and 2-E symmetric
+**Status (2026-12-31):** `python -m specnu` simulates, loads data, assigns, fits and saves, with twelve
+models: asymmetric top (A and S reduction, and with quadrupole hyperfine structure), symmetric tops in A
+or E states, three doublet models, linear singlets and doublets, two models of any spin, and ²E symmetric
 tops. It assigns automatically (`autoassign.py`), fits whole spectra (`profilefit.py`), and has level and
 line tables (`tables.py`). It opens `.svw` and `.asn` files of
 these models (`legacy.py`). Slow results are cached in SQLite (`cache.py`). Levels, line list and
 line profile have compiled versions, optimized for Intel Alder Lake CPUs
-([../benchmarks.md](../benchmarks.md)). Not yet: the multistate and singlet linear models.
-SOCJT is left out on purpose. User documentation is in [../guide.md](../guide.md). Where a plan in 01-06 differs from the code, the code and
+([benchmarks](../../src/specnu/docs/benchmarks.md)).
+SOCJT is left out on purpose. User documentation is in [src/specnu/docs](../../src/specnu/docs/index.md); run `python -m specnu docs` to read it in the browser. Where a plan in 01-06 differs from the code, the code and
 [07-contracts.md](07-contracts.md) win.
 
 ```python

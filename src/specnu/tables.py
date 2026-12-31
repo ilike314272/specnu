@@ -62,6 +62,8 @@ def _quantum(model, qn, mark=""):
     out = {f"{name}{mark}": qn[:, k] for k, name in enumerate(model.qn_names)}
     if "2J" in model.qn_names:
         out[f"J{mark}"] = qn[:, model.qn_names.index("2J")] / 2
+    if "2F" in model.qn_names:
+        out[f"F{mark}"] = qn[:, model.qn_names.index("2F")] / 2
     return out
 
 

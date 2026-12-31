@@ -1,4 +1,6 @@
-# Guide
+# User guide
+
+The documentation is also a website: run `python -m specnu docs`, or click **Help** in the app.
 
 - [Tutorial: from data to constants](#tutorial-from-data-to-constants)
 - [The page at a glance](#the-page-at-a-glance)
@@ -241,6 +243,36 @@ states**. Linear molecules without electron spin have **Linear molecule, singlet
 `Lambda` or the number of states, choose what is calculated and cannot be fitted.
 
 ![A 2-Pi to 2-Sigma band of a linear radical](pictures/7-linear.png)
+
+### Simulate a symmetric top
+
+![A perpendicular band of a symmetric top: one sub-band for each K](pictures/12-symmetric-top.png)
+
+Choose **Symmetric top, A or E state**. The default is a perpendicular band from an A ground state to
+an E excited state, with its typical sub-bands, one for each $K$. Set **E state** of the excited
+state to 0 and use the dipole $\mu_a$ instead of $\mu_b$ for a parallel band. In an E state,
+**Azeta** sets how far the sub-bands move with $K$, $-2A\zeta k l$. For an oblate top type the
+rotational constant $C$ into the field **A**.
+
+To weight the levels of a molecule with three equivalent protons, such as CH₃F, set the nuclear-spin
+weights of A1 and A2 to 4 and of E to 2 (see [Set nuclear-spin weights](#set-nuclear-spin-weights)).
+
+### See hyperfine structure
+
+![One rotational line split by a 14N nucleus into its F components](pictures/13-hyperfine.png)
+
+For a molecule with one nucleus of spin 1 or more, such as ¹⁴N or ³⁵Cl, choose **Asymmetric top,
+quadrupole hyperfine**. Set **Units** to MHz first: the coupling constants **chi_aa** and
+**chi_bb-cc** are usually a few MHz. **2I** is twice the nuclear spin: 2 for ¹⁴N, 3 for ³⁵Cl and
+³⁷Cl. Every rotational line splits into components labelled with $F$; the strongest follow
+$\Delta F = \Delta J$. Use **Rotational** mode for a microwave spectrum and a Doppler width small
+enough to resolve them.
+
+### Use the S reduction
+
+For a molecule close to the symmetric limit ($A \approx B$ or $B \approx C$) choose **Asymmetric top,
+S reduction**. It has $d_1$, $d_2$ and $h_1$ to $h_3$ instead of $\delta_J$, $\delta_K$ and $\phi_J$ to
+$\phi_K$. Constants with the same name are kept when you switch.
 
 ### Open an old SpecView file
 

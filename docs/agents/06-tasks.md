@@ -126,7 +126,7 @@ One task per model, in the order of 02 section 6 or as the user decides (Q1).
 
 - Build the kernels with `python -m specnu.native.build` (needs MSVC; `src` on `PYTHONPATH` or
   the package installed). `SPECNU_NATIVE=0` turns them off.
-- Measure with `python -m specnu.bench`. Results are in [../benchmarks.md](../benchmarks.md); run it
+- Measure with `python -m specnu.bench`. Results are in [benchmarks.md](../../src/specnu/docs/benchmarks.md); run it
   again after changing a kernel. The accuracy of the Voigt kernel is 8e-9 of the peak.
 - Line list: `native/lines.cpp`. Levels: `native/blocks.cpp`, which calls scipy's own LAPACK through
   function pointers. Both give the same bits for any number of threads.

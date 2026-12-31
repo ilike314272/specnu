@@ -18,8 +18,6 @@ import os
 import sys
 from pathlib import Path
 
-import numpy as np
-
 from .auto import _choose, cancelled_result, eigh_auto, workspace
 from .packed import PackedCSR, estimate, scratch_bytes
 from .solver import Operator, _Cancelled, _check_k, _parse_which, jd_sizes

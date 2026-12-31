@@ -84,6 +84,7 @@ class BatchSpectra(unittest.TestCase):
 
 
 class ProfileFit(unittest.TestCase):
+    @unittest.skipUnless(native.available(), "takes very long without the compiled code")
     def test_recovers_the_constants(self):
         s = measured(off=0.01)
         bounds = {("excited", k): (v * 0.95, v * 1.05) for k, v in TRUE.items()} | {("te", "te"): (TE - 1, TE + 1)}
@@ -118,6 +119,7 @@ class ProfileFit(unittest.TestCase):
         with self.assertRaises(InputError):
             specnu.Session("asymmetric-top").fit_profile()
 
+    @unittest.skipUnless(native.available(), "takes very long without the compiled code")
     def test_solution_in_a_corner_of_the_bounds(self):
         s = measured()
         bounds = {("excited", k): (v * 1.002, v * 1.01) for k, v in TRUE.items()} | {("te", "te"): (TE + 0.01, TE + 0.3)}

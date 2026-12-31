@@ -14,7 +14,7 @@ specnu is optimized for Intel Alder Lake CPUs. These numbers were measured on 20
 ## Compiled code against numpy
 
 Each time is the fastest of many runs. All numbers are in
-[benchmarks/i7-12700F.json](benchmarks/i7-12700F.json).
+[docs/benchmarks/i7-12700F.json](../../../docs/benchmarks/i7-12700F.json).
 
 | Case | Size | numpy | native, 1 thread | native, P-cores | Gain |
 |---|---|--:|--:|--:|--:|

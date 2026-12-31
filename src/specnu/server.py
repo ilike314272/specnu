@@ -789,6 +789,15 @@ class Handler(BaseHTTPRequestHandler):
         return body
 
     def _static(self, path) -> Reply:
+        if path == "/docs":
+            return Reply(b'<!doctype html><meta charset=utf-8><meta http-equiv="refresh" '
+                         b'content="0; url=/docs/"><title>specnu</title>', CONTENT_TYPES[".html"])
+        if path.startswith("/docs/"):
+            from . import docs
+            found = docs.respond(path[5:])
+            if found is None:
+                raise HttpError(404, "There is no such page.")
+            return Reply(*found)
         file = self.server.files.get("/index.html" if path == "/" else path)
         if file is None:
             if path in ("/", "/index.html"):

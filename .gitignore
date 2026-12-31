@@ -5,3 +5,4 @@ __pycache__/
 src/specnu/native/*.dll
 src/specnu/native/*.tmp
 src/specnu/native/*.old
+.vs/

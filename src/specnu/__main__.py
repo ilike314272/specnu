@@ -1,4 +1,5 @@
-"""Command line: ``python -m specnu [file]``."""
+"""Command line: ``python -m specnu [file]`` starts the app, ``python -m specnu docs`` the
+documentation."""
 from __future__ import annotations
 
 import argparse
@@ -47,9 +48,26 @@ def _manage_cache(clear) -> int:
     return _fail(s["problem"]) if s["problem"] else 0
 
 
+def _docs(argv) -> int:
+    ap = argparse.ArgumentParser(prog="specnu docs",
+                                 description="Show the specnu documentation in your browser.")
+    ap.add_argument("--port", type=_port, default=0, metavar="N",
+                    help="port to use (default: a free one)")
+    ap.add_argument("--host", default="127.0.0.1", metavar="H",
+                    help="address to listen on (default: 127.0.0.1, this computer only)")
+    ap.add_argument("--no-browser", action="store_true", help="do not open a browser window")
+    args = ap.parse_args(argv)
+    from .docs import serve
+    return serve(args.port, args.host, not args.no_browser)
+
+
 def main(argv=None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["docs"] and not Path("docs").is_file():
+        return _docs(argv[1:])
     ap = argparse.ArgumentParser(prog="specnu", description="Simulate, assign and fit "
-                                 "rotationally resolved spectra in your browser.")
+                                 "rotationally resolved spectra in your browser.",
+                                 epilog="python -m specnu docs shows the documentation.")
     ap.add_argument("file", nargs="?", type=Path,
                     help="a .json project or an old SpecView .svw file to open, or a data "
                     "file to load")
