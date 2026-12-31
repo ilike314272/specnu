@@ -7,7 +7,6 @@ import scipy.sparse as sp
 from specnu.core import units as U
 from specnu.core.simulate import line_list
 from specnu.models import get_model
-from specnu.models.doublet import _angular
 
 ANY, LIN, TOP = (get_model(n) for n in ("asymmetric-multiplet", "linear-multiplet", "symmetric-top-e"))
 

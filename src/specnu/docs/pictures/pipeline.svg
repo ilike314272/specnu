@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 300" font-family="Segoe UI, system-ui, sans-serif" font-size="14">
+  <title>From constants to spectrum, and the two ways back</title>
+  <rect width="880" height="300" fill="#ffffff"/>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0 10 5 0 10z" fill="#5f5f5c"/>
+    </marker>
+  </defs>
+  <g fill="#f1f6fd" stroke="#1b64be" stroke-width="1.5">
+    <rect x="20" y="40" width="140" height="70" rx="8"/>
+    <rect x="235" y="40" width="140" height="70" rx="8"/>
+    <rect x="450" y="40" width="140" height="70" rx="8"/>
+    <rect x="665" y="40" width="190" height="70" rx="8"/>
+  </g>
+  <g fill="#fdf3ec" stroke="#dd5f1e" stroke-width="1.5">
+    <rect x="450" y="200" width="185" height="70" rx="8"/>
+    <rect x="665" y="200" width="190" height="70" rx="8"/>
+  </g>
+  <g text-anchor="middle" fill="#1d1d1b">
+    <text x="90" y="70" font-weight="600">Constants</text>
+    <text x="90" y="92" fill="#5f5f5c" font-size="12">A, B, C, … per state</text>
+    <text x="305" y="70" font-weight="600">Energy levels</text>
+    <text x="305" y="92" fill="#5f5f5c" font-size="12">H v = E v, block by block</text>
+    <text x="520" y="70" font-weight="600">Line list</text>
+    <text x="520" y="92" fill="#5f5f5c" font-size="12">strengths × populations</text>
+    <text x="760" y="70" font-weight="600">Spectrum</text>
+    <text x="760" y="92" fill="#5f5f5c" font-size="12">Voigt profiles on a grid</text>
+    <text x="542" y="230" font-weight="600">Fit to assigned lines</text>
+    <text x="542" y="252" fill="#5f5f5c" font-size="12">least squares on positions</text>
+    <text x="760" y="230" font-weight="600">Whole-spectrum fit</text>
+    <text x="760" y="252" fill="#5f5f5c" font-size="12">search, polish, sampling</text>
+  </g>
+  <g stroke="#5f5f5c" stroke-width="1.5" fill="none" marker-end="url(#a)">
+    <path d="M160 75H233"/>
+    <path d="M375 75H448"/>
+    <path d="M590 75H663"/>
+    <path d="M520 110V198"/>
+    <path d="M760 110V198"/>
+    <path d="M450 235C300 235 120 200 90 112"/>
+    <path d="M760 270C760 292 300 292 95 290 60 289 40 200 70 112" stroke-dasharray="5 4"/>
+  </g>
+  <g fill="#5f5f5c" font-size="12">
+    <text x="530" y="160">measured positions</text>
+    <text x="770" y="160">measured spectrum</text>
+    <text x="230" y="215">new constants</text>
+    <text x="300" y="282">new constants with errors</text>
+  </g>
+  <text x="20" y="24" font-weight="600" fill="#1d1d1b">Simulation</text>
+  <text x="20" y="190" font-weight="600" fill="#1d1d1b">Fits</text>
+</svg>

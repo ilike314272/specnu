@@ -1,4 +1,5 @@
-"""Take the screenshots of the guide: ``python docs/make_pictures.py``.
+"""Take the screenshots of the guide: ``python docs/make_pictures.py``. Add ``new`` to take only
+those of the symmetric top, the hyperfine structure and the documentation site.
 
 Runs the app and drives a headless Edge or Chrome through its debugging port, with the standard
 library only. Everything shown is simulated data from examples/.
@@ -19,8 +20,9 @@ from pathlib import Path
 
 os.environ["SPECNU_CACHE"] = "0"
 ROOT = Path(__file__).parents[1]
-OUT = ROOT / "docs" / "pictures"
+OUT = ROOT / "src" / "specnu" / "docs" / "pictures"
 sys.path.insert(0, str(ROOT / "src"))
+import numpy as np  # noqa: E402
 import specnu  # noqa: E402
 
 BROWSERS = [r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
@@ -277,7 +279,40 @@ def spectrum_fits(truth):
         page.shot("10-levels")
 
 
+def new_models():
+    """A perpendicular band of a symmetric top, hyperfine structure, and the documentation site."""
+    OUT.mkdir(exist_ok=True)
+    s = specnu.Session("symmetric-top")
+    s.update({"te": 1500.0, "params": {"temperature": 15, "jmax": 30, "doppler": 0.02, "lorentz": 0.01},
+              "constants": {"ground": {"B": 0.8518, "A": 5.182},
+                            "excited": {"B": 0.848, "A": 5.15, "Azeta": 1.3}}})
+    with specnu.launch(s, open_browser=False, block=False) as app, browser(app.url) as page:
+        page.range(1470, 1530)
+        page.shot("12-symmetric-top")
+
+    s = specnu.Session("asymmetric-top-quadrupole")
+    s.update({"units": "MHz", "mode": "rotational",
+              "params": {"temperature": 5, "jmax": 16, "doppler": 0.02, "lorentz": 0.01, "mu_a": 1.0,
+                         "mu_b": 0.0},
+              "constants": {"ground": {"A": 9500.0, "B": 3700.0, "C": 2900.0, "chi_aa": -4.0,
+                                       "chi_bb-cc": 1.5, "2I": 2}}})
+    lines = s.simulate().lines
+    pick = lines.freq[(lines.freq > 10000) & (lines.freq < 14000)]
+    centre = float(pick[np.argmax(lines.intensity[(lines.freq > 10000) & (lines.freq < 14000)])])
+    with specnu.launch(s, open_browser=False, block=False) as app, browser(app.url) as page:
+        page.range(round(centre - 3, 1), round(centre + 3, 1))
+        page.shot("13-hyperfine")
+        base = app.url.split("#")[0].rstrip("/")
+        page.call("Page.navigate", url=base + "/docs/models.html#asymmetric-top-quadrupole-hyperfine")
+        time.sleep(1.5)
+        page.shot("14-docs")
+
+
 GUTTER, RIGHT = 58, 12           # margins in web/plot.js
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["new"]:
+        new_models()
+    else:
+        main()
+        new_models()

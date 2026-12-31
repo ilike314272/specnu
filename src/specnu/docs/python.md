@@ -1,5 +1,8 @@
 # Using specnu from Python
 
+Everything the app does is available in Python, with or without the web page. The model names are
+listed on the [Models](models.md) page; `specnu.list_models()` gives them too.
+
 ## A first script
 
 ```python
@@ -29,6 +32,22 @@ app.close()                                 # when you are done
 
 The page and your code share the session, so changes made in one are seen by the other. Reload the
 page to show changes made from Python.
+
+## Choose a model
+
+```python
+s = specnu.Session("symmetric-top")                    # a perpendicular band by default
+s.update({"constants": {"ground": {"B": 0.8518, "A": 5.182},
+                        "excited": {"B": 0.85, "A": 5.17, "Azeta": 1.2}},
+          "params": {"temperature": 30, "jmax": 40, "mu_b": 1.0}})
+
+m = specnu.Session("asymmetric-top-quadrupole")        # one nucleus, here 14N (2I = 2)
+m.update({"units": "MHz", "mode": "rotational",
+          "constants": {"ground": {"A": 9500.0, "B": 3700.0, "C": 2900.0,
+                                   "chi_aa": -4.0, "chi_bb-cc": 1.5, "2I": 2}}})
+```
+
+Switching models keeps the constants with the same name.
 
 ## Assign and fit
 
@@ -178,8 +197,9 @@ check `r.converged`.
 
 ## Add a model
 
-Write a class with the members listed in
-[`models/base.py`](../src/specnu/models/base.py), and register it:
+The [Developer guide](developer.md#add-a-model) explains the contract and the tests a model needs,
+with a complete small example. In short: write a class with the members listed in
+[`models/base.py`](../models/base.py), and register it:
 
 ```python
 specnu.register_model(MyModel())
@@ -196,8 +216,8 @@ Both fall back to numpy if the compiled part is missing. A model whose energy ma
 constants, and that has `operators(...)`, also works with the fast whole-spectrum fit.
 
 The simplest built-in model,
-[`asymmetric_top.py`](../src/specnu/models/asymmetric_top.py), is a good pattern. Its tests in
-[`tests/test_core.py`](../tests/test_core.py) show what to check: symmetry, known formulas, and
+[`asymmetric_top.py`](../models/asymmetric_top.py), is a good pattern. Its tests in
+[`tests/test_core.py`](../../../tests/test_core.py) show what to check: symmetry, known formulas, and
 derivatives against small steps.
 
 ## Speed

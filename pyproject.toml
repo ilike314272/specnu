@@ -18,4 +18,5 @@ specnu = "specnu.__main__:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-specnu = ["web/*", "native/*.cpp", "native/*.h", "native/*.asm", "native/*.dll"]
+specnu = ["web/*", "native/*.cpp", "native/*.h", "native/*.asm", "native/*.dll",
+          "docs/*.md", "docs/*.css", "docs/*.js", "docs/pictures/*"]

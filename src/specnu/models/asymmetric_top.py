@@ -160,6 +160,20 @@ def _dipole(J, J2):
     return real_csr(z), real_csr(_SQ2 * (m - p)), real_csr(_SQ2 * (m + p))
 
 
+def expectations(J, v):
+    """dE/dC of the levels with |K> vectors `v` (columns) for every constant of :data:`QUARTIC`
+    and :data:`SEXTIC`. Column 1 minus column 2 is <J+^2 + J-^2>/2."""
+    x, K = J * (J + 1.0), np.arange(-J, J + 1.0)
+    K2, K4, K6 = ((K ** n) @ v ** 2 for n in (2, 4, 6))
+    k = K[:-2]
+    vv = 2 * v[:-2] * v[2:] * _ladder2(J, k)[:, None]
+    P, Q, R = (0.5 * (k ** n + (k + 2) ** n) @ vv for n in (0, 2, 4))
+    return np.column_stack([K2, 0.5 * (x - K2) + 0.25 * P, 0.5 * (x - K2) - 0.25 * P,
+                            np.full_like(K2, -x * x), -x * K2, -K4, -x * P, -Q,
+                            np.full_like(K2, x ** 3), x * x * K2, x * K4, K6,
+                            x * x * P, x * Q, R])
+
+
 QUARTIC = (
     Constant("A", 5.65586966, "Rotational constant, a axis"),
     Constant("B", 1.45190753, "Rotational constant, b axis"),
@@ -227,16 +241,7 @@ class AsymmetricTop:
         for J in np.unique(levels.J[index]):
             J = int(J)
             at = np.flatnonzero(levels.J[index] == J)
-            v = levels.vectors[J][:, index[at] - J * J]
-            x, K = J * (J + 1.0), np.arange(-J, J + 1.0)
-            K2, K4, K6 = ((K ** n) @ v ** 2 for n in (2, 4, 6))
-            k = K[:-2]
-            vv = 2 * v[:-2] * v[2:] * _ladder2(J, k)[:, None]
-            P, Q, R = (0.5 * (k ** n + (k + 2) ** n) @ vv for n in (0, 2, 4))
-            out[at] = np.column_stack([K2, 0.5 * (x - K2) + 0.25 * P, 0.5 * (x - K2) - 0.25 * P,
-                                       np.full_like(K2, -x * x), -x * K2, -K4, -x * P, -Q,
-                                       np.full_like(K2, x ** 3), x * x * K2, x * K4, K6,
-                                       x * x * P, x * Q, R])
+            out[at] = expectations(J, levels.vectors[J][:, index[at] - J * J])
         return out
 
     def format_qn(self, qn):

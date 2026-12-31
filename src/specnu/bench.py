@@ -106,6 +106,10 @@ MOLECULES = {
                          {"mult": 3, "Lambda": 1, "B": .38, "Aso": 60.0}),
     "symmetric-top-e": ({"E": 0, "A": 1.9, "B": .32},
                         {"E": 1, "A": 1.92, "B": .31, "Aso": -60.0, "Azt": .6}),
+    "symmetric-top": ({}, {"Azeta": .6}),
+    "asymmetric-top-s": ({"d1": -2e-8, "d2": -1e-9}, {}),
+    "asymmetric-top-quadrupole": ({"chi_aa": -.004, "chi_bb-cc": .001},
+                                  {"chi_aa": -.004, "chi_bb-cc": .001}),
 }
 
 

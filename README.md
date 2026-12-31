@@ -6,7 +6,7 @@ specnu runs on your own computer, and your data stays there.
 **Optimized for Intel Alder Lake CPUs** (12th-generation Core), with hand-written AVX2/FMA and
 assembly code that runs on the P-cores. It also works on other computers, only slower.
 
-![A fitted spectrum: measured data above, simulation below, fit results underneath](docs/pictures/5-accepted.png)
+![A fitted spectrum: measured data above, simulation below, fit results underneath](src/specnu/docs/pictures/5-accepted.png)
 
 ## Install
 
@@ -33,14 +33,27 @@ To try it with the example data:
 python -m specnu examples/asymmetric-top.dat
 ```
 
-![A whole-spectrum fit: search bounds and the constants found](docs/pictures/8-profile-fit.png)
+![A whole-spectrum fit: search bounds and the constants found](src/specnu/docs/pictures/8-profile-fit.png)
 
-Then follow the [five-minute tutorial](docs/guide.md).
+Then follow the [five-minute tutorial](src/specnu/docs/guide.md#tutorial-from-data-to-constants).
+
+## Read the documentation
+
+```
+python -m specnu docs
+```
+
+opens the documentation as a website in your browser, with search and rendered formulas. In the app,
+the **Help** button does the same. The pages are also readable here on GitHub, in
+[src/specnu/docs](src/specnu/docs/index.md).
+
+![The documentation in the browser, with rendered formulas](src/specnu/docs/pictures/14-docs.png)
 
 ## What you can do
 
-- **Simulate** asymmetric tops, radicals, triplets and higher spins, two coupled electronic states,
-  degenerate states of symmetric tops such as methoxy, and linear molecules. The plot follows as you
+- **Simulate** asymmetric tops (Watson A or S reduction), quadrupole hyperfine structure, parallel
+  and perpendicular bands of symmetric tops, radicals, triplets and higher spins, two coupled
+  electronic states, degenerate states of symmetric tops such as methoxy, and linear molecules. The plot follows as you
   change a constant.
 - **Combine several bands** in one spectrum: hot bands, isotopologues, or bands that share a state. One
   fit uses the lines of all of them.
@@ -61,11 +74,14 @@ Then follow the [five-minute tutorial](docs/guide.md).
 
 | Page | Read it to |
 |---|---|
-| [Guide](docs/guide.md) | Learn the app step by step, look up mouse and keys, solve problems |
-| [Models](docs/models.md) | See the constants, quantum numbers and formulas |
-| [Benchmarks](docs/benchmarks.md) | See how fast it is, and measure your own computer |
-| [Python](docs/python.md) | Use specnu in scripts and notebooks, or add your own model |
-| [For developers](docs/agents/README.md) | Read the design, the old SpecView's errors and the open tasks |
+| [Home](src/specnu/docs/index.md) | Install, start, and find your way |
+| [User guide](src/specnu/docs/guide.md) | Learn the app step by step, look up mouse and keys, solve problems |
+| [Models](src/specnu/docs/models.md) | See the constants, quantum numbers and formulas |
+| [How specnu works](src/specnu/docs/how-it-works.md) | Understand the calculation and the fits |
+| [Python](src/specnu/docs/python.md) | Use specnu in scripts and notebooks |
+| [Developer guide](src/specnu/docs/developer.md) | Change the code, add a model, a kernel or a page |
+| [Benchmarks](src/specnu/docs/benchmarks.md) | See how fast it is, and measure your own computer |
+| [Design notes](docs/agents/README.md) | Read the design, the old SpecView's errors and the open tasks |
 
 ## Good to know
 
@@ -75,5 +91,5 @@ Then follow the [five-minute tutorial](docs/guide.md).
   uses numpy, with the same results.
 - specnu does not use the graphics card.
 - Old SpecView files open for every model except SOCJT. See
-  [Models](docs/models.md#old-specview-models).
+  [Models](src/specnu/docs/models.md#old-specview-models).
 - To run the tests: `python -m unittest`. To measure the speed: `python -m specnu.bench`
