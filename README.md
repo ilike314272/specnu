@@ -1,8 +1,6 @@
 # specnu
 
-specnu simulates, assigns and fits rotationally resolved molecular spectra: microwave, infrared and
-electronic spectra of gas-phase molecules. It is a Python library with a local web app that opens
-in your browser. It runs on your own computer, and your data stays there.
+An HTTP server that simulates, assigns, and fits resolved molecular spectra. Open locally on any device, or host it online. Optimized for Intel Alder Lake CPUs. 
 
 ![A fitted spectrum: measured data above, simulation below, fit results on the right](src/specnu/docs/pictures/5-accepted.png)
 
