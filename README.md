@@ -6,20 +6,18 @@ An HTTP server that simulates, assigns, and fits resolved molecular spectra. Ope
 
 ## Install
 
-You need [Python](https://www.python.org/downloads/) 3.11 or newer. In this folder, run:
+You need [Python](https://www.python.org/downloads/) 3.11 or newer. In the repository folder, run:
 
 ```
 pip install -e .
 ```
 
-This also installs numpy and scipy if they are missing. Nothing else is required.
-
 ## Run
 
 ```
-python -m specnu                                  # the app, with a simulated spectrum
-python -m specnu examples/asymmetric-top.dat      # the app, with example data
-python -m specnu docs                             # the documentation in your browser
+python -m specnu                                  # app
+python -m specnu examples/asymmetric-top.dat      # asymmetric top example
+python -m specnu docs                             # docs
 ```
 
 Press Ctrl+C in the terminal to stop. Then follow
@@ -62,12 +60,3 @@ Run `python -m specnu docs`, or click **Help** in the app. The pages can also be
 | [Ab initio calculations](src/specnu/docs/abinitio.md) | Predict starting constants |
 | [Python interface](src/specnu/docs/python.md) | Use specnu in scripts and notebooks |
 | [Developer guide](src/specnu/docs/developer.md) | Change the code or add a model |
-
-## Good to know
-
-- Tested on Windows 11 with Python 3.14. It should also run on macOS and Linux.
-- To run the tests: `python -m unittest`. To measure the speed: `python -m specnu.bench`.
-- **Performance.** specnu has optional compiled code, optimized for Intel Alder Lake CPUs
-  (12th-generation Core). On Windows with the Visual Studio C++ tools, build it once with
-  `python -m specnu.native.build`. Without it specnu uses numpy, with the same results. See
-  [Benchmarks](src/specnu/docs/benchmarks.md).
