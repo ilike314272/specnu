@@ -97,7 +97,8 @@ class Batch:
         self.x0, self.dx, self.n = float(x0), float(dx), int(n)
         self.size = len(self.ground) * (1 if rotational else 2)
         self.native = None
-        if native.available() and hasattr(model, "operators"):
+        # M-resolved levels keep their rotational J apart, which the compiled kernel does not read
+        if native.available() and hasattr(model, "operators") and not getattr(model, "m_resolved", False):
             try:
                 self.native = self._prepare()
             except ValueError:      # this model needs the general way

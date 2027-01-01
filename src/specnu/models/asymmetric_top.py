@@ -196,6 +196,7 @@ SEXTIC = (
 
 
 class AsymmetricTop:
+    """Asymmetric top (model "asymmetric-top")."""
     name = "asymmetric-top"
     title = "Asymmetric top"
     qn_names = ("J", "Ka", "Kc")

@@ -1,12 +1,14 @@
 // specnu web page: talks to /api, keeps the form, tables and plot in step with the session.
 // Text from the server or from files only ever reaches the page through textContent.
-import { Plot, freqDecimals } from './plot.js';
+import { Plot, freqDecimals, ticks } from './plot.js';
 
 const $ = id => document.getElementById(id);
 const UNIT = { 'cm-1': 'cm⁻¹', MHz: 'MHz', GHz: 'GHz' };
 const PER_WAVENUMBER = { 'cm-1': 1, MHz: 29979.2458, GHz: 29.9792458 };
 const OVERSCAN = 0.25;                    // fraction of the view fetched beyond each edge
 const NEAR_PX = 5, SNAP_PX = 6;
+const READ_AS = { 'cm-1': 'cm⁻¹', MHz: 'MHz', GHz: 'GHz', nm: 'nm (vacuum wavelength)' };
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
 /** Make an element: el('td', {className: 'num'}, 'text', child, ...). */
 function el(tag, props = {}, ...children) {
@@ -299,6 +301,8 @@ function applyState(doc, force = false) {
   }
   const other = !!old && old.state.band.id !== s.band.id;       // another band is selected
   if (other) { for (const f of [...built, ...bandFields]) f.revert(); plot.highlight = null; }
+  const shown = currentData(doc), before = old && currentData(old);
+  if (shown?.id !== before?.id) for (const f of dataFields) f.revert();     // another tab
   if (old && (old.state.mode !== s.mode || !other && old.state.model !== s.model)) { epoch++; showAll = true; bounds.clear(); plot.highlight = null; }
   if (old && old.state.model !== s.model) { table.filter = { ground: '', excited: '', lines: '' }; table.sort = {}; filterField.revert(); }
   const ids = new Set(doc.datasets.map(d => d.id));
@@ -307,13 +311,13 @@ function applyState(doc, force = false) {
     if (seriesSlot.has(d.id)) continue;
     const used = new Set(seriesSlot.values());
     seriesSlot.set(d.id, [1, 2, 3, 4, 5].find(k => !used.has(k)) ?? 'other');
-    if (old && (d.x_max < plot.lo || d.x_min > plot.hi)) showAll = true;
   }
+  if (old && shown && (shown.id !== before?.id || shown.x_min !== before.x_min) && (shown.x_max < plot.lo || shown.x_min > plot.hi)) showAll = true;
   plot.units = UNIT[s.units];
-  plot.hasData = doc.datasets.length > 0;
+  plot.hasData = !!shown;
   plot.assignments = doc.assignments;
   plot.linkShift = 0;
-  if (plot.view) plot.view.data = plot.view.data.filter(d => ids.has(d.id));
+  if (plot.view) plot.view.data = plot.view.data.filter(d => d.id === shown?.id);
   if (!doc.assignments.some(a => a.id === plot.selected)) plot.selected = null;
 
   for (const f of fields) f.sync();
@@ -327,13 +331,15 @@ function applyState(doc, force = false) {
   document.title = s.title ? `${s.title} – specnu` : 'specnu';
   $('line-count').textContent = doc.stats.n_lines.toLocaleString('en');
   $('rms').textContent = doc.stats.rms === null ? '–' : `${sig(doc.stats.rms)} ${UNIT[s.units]}`;
-  showUnsaved(); showWarnings(); showBands(); showData(); showAssignments(); showFit(); showTable();
+  showUnsaved(); showWarnings(); showViews(); showBands(); showData(); showAssignments(); showFit(); showTable();
   if (showAll) resetView();
   showView();
   plot.draw();
   loadView();
 }
 
+/** The data set shown with the simulation, or undefined. */
+const currentData = (doc = S) => doc?.datasets.find(d => d.current);
 const isVaried = c => c.dataset.state === 'te' ? S.state.vary.te : S.state.vary[c.dataset.state].includes(c.dataset.vary);
 const signature = d => JSON.stringify([d.state.model, d.model.constants, Object.keys(d.state.params), d.models, d.bands.length > 1]);
 function resetView() { plot.hist = []; plot.at = -1; plot.view = null; plot.showFull(); }
@@ -374,6 +380,7 @@ const PARAMS = {                          // label, unit ('unit' = session unit)
   ...Object.fromEntries([0, 1, 2, 3].map(i => [`spin_${i + 1}`, ['', '', 'Nuclear-spin weight of these levels. Only the ratios matter.']])),
   mu_a: ['Dipole μa', 'D', ''], mu_b: ['Dipole μb', 'D', ''], mu_c: ['Dipole μc', 'D', ''],
 };
+const FITTABLE = ['energy', 'parameter'];    // kinds of constants that the line fit can change
 const OWN = /^(mu_|lorentz|spin_)/, MORE = ['saturation', 'lorentz_j', 'lorentz_jj'];
 const built = [];                         // fields that belong to the current model
 
@@ -407,7 +414,7 @@ function build() {
     for (const c of cells) {
       const input = textInput(c.label);
       tr.append(el('td', { className: c.state === 'excited' ? 'excited' : '', colSpan: c.span ?? 1 },
-        el('div', { className: 'fitfield' }, c.kind && c.kind !== 'energy' ? '' : fitTick(c.state, c.name, c.label), input)));
+        el('div', { className: 'fitfield' }, c.kind && !FITTABLE.includes(c.kind) ? '' : fitTick(c.state, c.name, c.label), input)));
       built.push(new Field(input, { get: c.get, send: c.send, errors, steps: c.kind === 'count' ? (v, d) => Math.round(v) + d : stepValue }));
     }
     rows.push(tr, el('tr', {}, errors));
@@ -528,6 +535,7 @@ const plot = new Plot(canvas, {
   dragstart: () => hideNear(),
   shift: moveOrigin,
   lock: on => { $('lock').checked = on; },
+  menu: (f, x, y, hit, cx, cy) => { if (S && performance.now() - menuOpened > 500) plotMenu(f, x, y, hit, cx, cy); },
 });
 plot.seriesColor = id => plot.colors[`data-${seriesSlot.get(id) ?? 'other'}`];
 
@@ -566,7 +574,7 @@ async function loadView() {
         const i = v.lines.label.indexOf(fullLabel(assigning));
         plot.highlight = i < 0 ? null : v.lines.freq[i];
       }
-      v.data = v.data.filter(d => seriesSlot.has(d.id));
+      v.data = v.data.filter(d => d.id === currentData()?.id);
       plot.setView(v);
     }
     lastLoaded = key;
@@ -586,7 +594,8 @@ function showView() {
   loField.sync(); hiField.sync();
   $('back').disabled = !plot.canStep(-1); $('forward').disabled = !plot.canStep(1);
   const l = plot.view?.lines, more = l && l.total > l.freq.length;
-  const legend = [['sim', 'Simulated'], ...S.datasets.map(d => [`data-${seriesSlot.get(d.id)}`, d.name])];
+  const cur = currentData();
+  const legend = [['sim', plot.simulation ? 'Simulated' : 'Simulated (hidden)'], ...(cur ? [[`data-${seriesSlot.get(cur.id)}`, cur.name]] : [])];
   const key = JSON.stringify([legend, more && l.total]);
   if ($('legend').dataset.key !== key) {
     $('legend').dataset.key = key;
@@ -597,9 +606,9 @@ function showView() {
     }), ...(more ? [el('span', {}, `strongest ${l.freq.length} of ${l.total.toLocaleString('en')} lines drawn`)] : []));
   }
   const inView = (a, b) => b >= plot.lo && a <= plot.hi, st = S.stats;
-  const any = (st.n_lines && inView(st.freq_min, st.freq_max)) || S.datasets.some(d => inView(d.x_min, d.x_max));
+  const any = (st.n_lines && inView(st.freq_min, st.freq_max)) || cur && inView(cur.x_min, cur.x_max);
   $('empty').hidden = !!any;
-  $('empty').textContent = st.n_lines || S.datasets.length ? 'Nothing in this range. Full range shows everything.'
+  $('empty').textContent = st.n_lines || cur ? 'Nothing in this range. Full range shows everything.'
     : 'No lines to show. Import data, or change the constants and parameters.';
 }
 
@@ -745,12 +754,21 @@ function makeRow(id) {
   const use = el('input', { type: 'checkbox' }), label = el('button', { className: 'plain', title: 'Centre the plot on this line' });
   const input = textInput('Observed'), calc = el('td', { className: 'num' }), residual = el('td', { className: 'num' });
   const drop = el('button', { className: 'plain', title: 'Remove' }, '×');
-  const tr = el('tr', {}, el('td', {}, use), el('td', {}, label), el('td', { className: 'num' }, input), calc, residual, el('td', {}, drop));
+  const unc = el('input', { type: 'text', inputMode: 'decimal', autocomplete: 'off', spellcheck: false, placeholder: 'default', className: 'unc' });
+  const blend = el('input', { type: 'checkbox' });
+  const tr = el('tr', {}, el('td', {}, use), el('td', {}, label), el('td', { className: 'num' }, input), calc, residual,
+    el('td', { className: 'num' }, unc), el('td', {}, blend), el('td', {}, drop));
   use.onchange = () => post(path, { active: use.checked }).catch(e => { use.checked = !!now()?.active; report(e); });
+  blend.onchange = () => post(path, { blend: blend.checked }).catch(e => { blend.checked = !!now()?.blend; report(e); });
   drop.onclick = () => post('assignments/remove', { ids: [id] }).catch(report);
   tr.onclick = e => { if (e.target === label || !e.target.closest('input, button')) select(id); };
   const field = new Field(input, { get: () => now()?.observed, send: v => post(path, { observed: v }) });
-  return { tr, use, label, input, calc, residual, drop, field };
+  const uncField = new Field(unc, { text: true, get: () => now()?.uncertainty ?? '', format: v => v === '' ? '' : minus(String(v)), send: t => {
+    const v = Number(t.replace(/[−–]/g, '-'));
+    if (t && !(NUMBER.test(t) && v > 0)) return Promise.reject(new Error('Enter a number above 0, or leave it empty.'));
+    return post(path, { uncertainty: t ? v : null });
+  } });
+  return { tr, use, label, input, calc, residual, drop, field, unc, uncField, blend };
 }
 
 function showAssignments() {
@@ -758,7 +776,7 @@ function showAssignments() {
   if (sort === 1) list.sort((a, b) => size(b) - size(a));
   if (sort === 2) list.sort((a, b) => (a.residual === null) - (b.residual === null) || size(a) - size(b));
   const ids = new Set(list.map(a => a.id));
-  for (const [id, r] of rows) if (!ids.has(id)) { r.field.remove(); r.tr.remove(); rows.delete(id); }
+  for (const [id, r] of rows) if (!ids.has(id)) { r.field.remove(); r.uncField.remove(); r.tr.remove(); rows.delete(id); }
   // Enough decimals for three digits of a typical residual.
   const sizes = list.map(size).filter(v => v > 0).sort((a, b) => a - b), mid = sizes[sizes.length >> 1] ?? 1e-4;
   const dec = Math.min(10, Math.max(2, 2 - Math.floor(Math.log10(mid))));
@@ -767,7 +785,10 @@ function showAssignments() {
     let r = rows.get(a.id);
     if (!r) rows.set(a.id, r = makeRow(a.id));
     r.use.checked = a.active;
+    r.blend.checked = !!a.blend;
     r.use.setAttribute('aria-label', `Use ${a.label} in the fit`);
+    r.unc.setAttribute('aria-label', `Uncertainty of ${a.label}`);
+    r.blend.setAttribute('aria-label', `${a.label} is part of a blend`);
     r.input.setAttribute('aria-label', `Observed frequency of ${a.label}`);
     r.drop.setAttribute('aria-label', `Remove ${a.label}`);
     set(r.label, a.label);
@@ -776,7 +797,7 @@ function showAssignments() {
     r.tr.className = `${a.active ? '' : 'off'} ${a.id === plot.selected ? 'sel' : ''}`;
     r.label.setAttribute('aria-pressed', a.id === plot.selected);
     if (body.children[i] !== r.tr) body.insertBefore(r.tr, body.children[i] ?? null);
-    r.field.sync();
+    r.field.sync(); r.uncField.sync();
   });
   $('assignments').hidden = $('clear').hidden = !list.length;
   $('no-assignments').hidden = !!list.length;
@@ -801,8 +822,8 @@ function showFit() {
   $('fit').textContent = fitting ? 'Working…' : $('method').value === 'assign' ? 'Assign' : 'Fit';
   if ($('fit-reason').textContent !== why) $('fit-reason').textContent = why;
   const stale = !!fit && !fit.accepted && fit.inputs !== fitInputs(S, fit.kind);
-  if (box.shown?.[0] === fit && box.shown[1] === stale && box.shown[2] === fit?.accepted) return;
-  box.shown = [fit, stale, fit?.accepted];
+  if (box.shown?.[0] === fit && box.shown[1] === stale && box.shown[2] === fit?.accepted && box.shown[3] === fit?.version) return;
+  box.shown = [fit, stale, fit?.accepted, fit?.version];
   if (!fit) { box.replaceChildren(); return; }
 
   const r = fit.fit, buttons = el('div', { className: 'row' });
@@ -819,6 +840,10 @@ function showFit() {
     };
     discard.onclick = () => { fit = null; showFit(); $('fit').focus(); };
     buttons.append(accept, discard, ...(stale ? [el('span', {}, 'The inputs changed after this fit. Run it again.')] : []));
+  }
+  if (fit.kind === 'lines' && r.statistics) {
+    box.replaceChildren(...lineResults(fit, buttons, stale));
+    return;
   }
   const copy = el('button', {}, 'Copy summary'), pre = el('pre', { tabIndex: 0 }, fit.summary);
   pre.setAttribute('aria-label', 'Fit summary');
@@ -883,17 +908,20 @@ function showMethod() {
   const m = $('method').value, profile = m === 'profile', f = S.fit;
   if ($('method-help').textContent !== METHOD_HELP[m]) $('method-help').textContent = METHOD_HELP[m];
   $('profile-options').hidden = !profile;
+  $('fit-options').hidden = m !== 'lines';
+  if (m === 'lines') showOptions();
   $('assign-options').hidden = m !== 'assign';
   $('data-options').hidden = m === 'lines' || !S.datasets.length;
-  const data = $('fit-data'), key = JSON.stringify(S.datasets.map(d => [d.id, d.name]));
+  // The data follows the tab above the plot; choosing it here selects that tab.
+  const data = $('fit-data'), key = JSON.stringify(S.datasets.map(d => [d.id, d.name, d.fit])), cur = currentData();
   if (data.dataset.key !== key) {
-    const old = data.value;
     data.dataset.key = key;
-    data.replaceChildren(...S.datasets.map(d => el('option', { value: d.id }, d.name)));
-    if (S.datasets.some(d => d.id === old)) data.value = old;
+    data.replaceChildren(...S.datasets.map(d => el('option', { value: d.id }, d.fit ? d.name : `${d.name} (not used in fits)`)));
   }
+  if (cur && data.value !== cur.id) data.value = cur.id;
   if (m === 'lines') return [f.ready, f.ready ? `${f.n_active} lines, ${f.n_vary} constant${f.n_vary === 1 ? '' : 's'}` : f.reason];
-  if (!S.datasets.length) return [false, 'Import a measured spectrum first.'];
+  if (!cur) return [false, 'Import a measured spectrum first.'];
+  if (!cur.fit) return [false, `${cur.name} is not used in fits. Tick Use in fits under Data.`];
   if (!profile) return f.n_vary ? [true, `${f.n_vary} constant${f.n_vary === 1 ? '' : 's'}`] : [true, 'No constant is ticked: lines are assigned at the present constants.'];
   const want = wantedBounds();
   showBounds(want);
@@ -959,6 +987,7 @@ async function suggestBounds(want) {
 $('suggest').onclick = () => { bounds.clear(); asked = ''; for (const r of boundRows.values()) r.fields.forEach(f => f.revert()); showFit(); };
 $('add-bound').onchange = e => { if (e.target.value) { extra.add(e.target.value); e.target.value = ''; showFit(); } };
 $('method').onchange = () => showFit();
+$('fit-data').onchange = () => selectData($('fit-data').value);
 $('auto').onclick = () => { $('method').value = 'assign'; showTab($('tab-fit')); if (S) showFit(); $('fit').focus(); };
 new Field($('seed'), { get: () => seed, errors: $('seed').closest('.row'), send: async v => {
   if (!Number.isInteger(v) || v < 0 || v > 4294967295) throw new Error('Enter a whole number from 0.');
@@ -1073,6 +1102,432 @@ for (const t of tabs) {
   };
 }
 
+// ---- results of a fit to the assigned lines ---------------------------------------------
+
+/** A value with its error in the usual notation, 1.23456(12): two digits of the error. */
+function valueError(v, e) {
+  if (!Number.isFinite(v)) return '–';
+  if (!(e > 0)) return `${minus(String(Number(v.toPrecision(10))))} (not determined)`;
+  const big = Math.abs(v) >= 1e6 || (Math.abs(v) < 1e-4 && v !== 0);
+  const p = big ? Math.floor(Math.log10(Math.abs(v))) : 0, f = 10 ** p;
+  const d = clamp(1 - Math.floor(Math.log10(e / f)), 0, 15);
+  const digits = Math.round(e / f * 10 ** d);
+  return minus(`${(v / f).toFixed(d)}(${digits})${big ? `e${p}` : ''}`);
+}
+
+/** Name of a fitted parameter: "B ground", "Te", "Offset of scan 2", with another band's name. */
+function paramLabel(p) {
+  if (p.state === 'calibration') return `${p.name === 'offset' ? 'Offset' : 'Scale'} of ${S.datasets.find(d => d.id === p.data)?.name ?? p.data}`;
+  return boundLabel(p.state, p.name) + (p.band_name ? `, ${p.band_name}` : '');
+}
+
+/** Key of a line in fit.labels: an assignment id, or "band/id" for another band. */
+const idKey = i => Array.isArray(i) ? i.join('/') : String(i);
+const rowKey = row => idKey(row.ids[0]);
+const rowLabel = (f, row) => row.ids.map(i => f.labels?.[idKey(i)]?.label ?? idKey(i)).join(' + ');
+
+function section(title, open, ...body) {
+  return el('details', { open, className: 'result' }, el('summary', {}, title), ...body);
+}
+
+/** The results view of a line fit: tools, then parameters, quality, residuals and the rest. */
+function lineResults(f, buttons, stale) {
+  const r = f.fit, st = r.statistics, u = UNIT[f.units];
+  // Without uncertainties the lines have relative weights: σ̄ then has the units of the positions.
+  f.relative ??= S.state.fit_options.default_uncertainty === null && S.assignments.every(a => a.uncertainty === null || a.uncertainty === undefined);
+  const out = [];
+  if (r.converged === false) out.push(el('p', { className: 'warn' }, r.message || 'Not converged.'));
+  out.push(buttons, el('p', {}, `${r.message} ${st.n_lines} line${st.n_lines === 1 ? '' : 's'}, ${st.n_params} parameter${st.n_params === 1 ? '' : 's'}, σ̄ = ${sig(st.sigma)}.`));
+  if (f.rejected?.length) out.push(el('p', { className: 'warn' }, `Switched off as outliers (Accept keeps them off): ${f.rejected.map(i => f.labels?.[i]?.label ?? i).join(', ')}.`));
+  else if (f.rejected) out.push(el('p', {}, 'No line is beyond the outlier threshold.'));
+  out.push(...r.warnings.map(w => el('p', { className: 'warn' }, w)));
+  out.push(fitTools(f, stale));
+  if (f.tool) out.push(toolResult(f));
+  out.push(section('Parameters', true, parameterTable(r)),
+    section('Fit quality', true, qualityList(r, u)),
+    section('Residuals', true, residualPlot(f), residualTable(f)),
+    section('Correlation matrix', false, correlationTable(r)),
+    section('Diagnostics', false, ...diagnostics(r)));
+  const copy = el('button', {}, 'Copy summary'), pre = el('pre', { tabIndex: 0 }, f.summary);
+  pre.setAttribute('aria-label', 'Fit summary');
+  copy.onclick = async () => {
+    try { await navigator.clipboard.writeText(f.summary); say('Summary copied.'); }
+    catch { getSelection().selectAllChildren(pre); say('Press Ctrl+C to copy the selected summary.'); }
+  };
+  out.push(section('Summary as text', false, el('div', { className: 'row' }, copy), pre));
+  return out;
+}
+
+const statNumber = v => v === null || v === undefined || !Number.isFinite(v) ? '–' : sig(v);
+
+function statTable(head, rows) {
+  return el('div', { className: 'scroll' }, el('table', { className: 'stats' },
+    el('thead', {}, el('tr', {}, ...head.map((h, i) => el('th', { scope: 'col', className: i ? 'num' : '' }, h)))), el('tbody', {}, ...rows)));
+}
+
+function parameterTable(r) {
+  const st = r.statistics, labels = r.params.map(paramLabel);
+  const rows = st.parameters.map((q, i) => {
+    const p = r.params[i], weak = weakness(p, r.warnings), lc = q.largest_correlation;
+    const k = lc ? st.parameters.findIndex(x => x.param === lc.with) : -1;
+    return el('tr', { className: weak ? 'weak' : '' },
+      el('th', { scope: 'row' }, labels[i], ...(weak ? [el('small', {}, weak)] : [])),
+      el('td', { className: 'num', title: `${p.value} ± ${p.error ?? 'not determined'}` }, q.error === null ? valueError(q.value, null) : minus(q.text)),
+      el('td', { className: 'num' }, statNumber(q.change)), el('td', { className: 'num' }, statNumber(q.change_over_error)),
+      el('td', { className: 'num' }, statNumber(q.t)),
+      el('td', { className: 'num' }, lc && Number.isFinite(lc.value) ? `${fixed(lc.value, 3)} with ${k < 0 ? lc.with : labels[k]}` : '–'));
+  });
+  for (const p of r.derived ?? []) {
+    const rule = `${p.factor === 1 ? '' : `${sig(p.factor)} × `}${p.source}${p.offset ? ` ${p.offset > 0 ? '+' : '−'} ${sig(Math.abs(p.offset))}` : ''}`;
+    rows.push(el('tr', {}, el('th', { scope: 'row' }, paramLabel(p), el('small', {}, `set by constraint: ${rule}`)),
+      el('td', { className: 'num' }, valueError(p.value, p.error)), el('td', { className: 'num' }, statNumber(p.value - p.start)),
+      el('td', { className: 'num' }, '–'), el('td', { className: 'num' }, '–'), el('td', { className: 'num' }, '–')));
+  }
+  return statTable(['Parameter', 'Value (error)', 'Change', 'Change / error', 't', 'Largest correlation'], rows);
+}
+
+function qualityList(r, u) {
+  const st = r.statistics, info = st.information ?? {}, relative = fit?.relative;
+  const items = [
+    ['Lines (N)', `${st.n_lines}${st.n_blends ? `, of them ${st.n_blends} blend${st.n_blends === 1 ? '' : 's'}` : ''}${st.n_priors ? `, plus ${st.n_priors} prior${st.n_priors === 1 ? '' : 's'}` : ''}`],
+    ['Parameters (P)', String(st.n_params)], ['Degrees of freedom', String(st.dof)],
+    ['σ̄, standard deviation of the fit', statNumber(st.sigma) + (relative ? ` ${u}` : '')],
+    ['rms, unweighted', `${statNumber(st.rms)} ${u}`], ['rms, weighted', `${statNumber(st.weighted_rms)} ${u}`],
+    ['Mean residual', `${statNumber(st.mean_residual)} ${u}`], ['χ²', statNumber(st.chisq)],
+    ['AIC', statNumber(info.aic)], ['BIC', statNumber(info.bic)],
+    ['Condition number', statNumber(st.condition_number)],
+    ['Lines beyond 3σ̄', String(st.n_beyond_3)],
+    ['Errors', st.errors_scaled ? 'scaled by σ̄' : 'from the uncertainties as given'],
+    ...(st.robust ? [['Robust weights', `${st.robust.method}, tuning ${sig(st.robust.tuning)}, ${st.robust.rounds} round${st.robust.rounds === 1 ? '' : 's'}. σ̄ with the original weights: ${statNumber(st.sigma_nominal)}`]] : []),
+  ];
+  return el('dl', { className: 'facts' }, ...items.flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, v)]));
+}
+
+const RES_COLUMNS = [            // title, value of a row, numeric, sorted by size
+  ['Line', (f, r) => rowLabel(f, r), false], ['Observed', (f, r) => r.observed, true], ['Calculated', (f, r) => r.calculated, true],
+  ['Obs − calc', (f, r) => r.residual, true, true], ['Unc.', (f, r) => r.uncertainty, true], ['Weighted', (f, r) => r.weighted, true, true],
+  ['Leverage', (f, r) => r.leverage, true], ['Studentised', (f, r) => r.studentised, true, true], ['Outlier', (f, r) => r.outlier ? 1 : 0, true],
+];
+
+function residualTable(f) {
+  const rows = [...f.fit.statistics.residuals], [by, down] = f.sort ?? [-1, false];
+  if (by >= 0) {
+    const [, get, numeric, size] = RES_COLUMNS[by];
+    const value = r => { const v = get(f, r); return size ? Math.abs(v) : v; };
+    rows.sort((a, b) => {
+      const x = value(a), y = value(b);
+      const c = numeric ? (Number.isFinite(x) ? x : -Infinity) - (Number.isFinite(y) ? y : -Infinity) : String(x).localeCompare(String(y));
+      return down ? -c || 0 : c || 0;
+    });
+  }
+  const mid = f.fit.statistics.rms || 1e-4;
+  const dec = Math.min(10, Math.max(2, 2 - Math.floor(Math.log10(mid))));
+  const head = RES_COLUMNS.map(([title, , , size], i) => {
+    const b = el('button', { title: `Sort by ${title}${size ? ', largest size first' : ''}` }, `${title} `, el('span', {}, by === i ? (down ? '▾' : '▴') : ''));
+    b.onclick = () => { f.sort = [i, by === i ? !down : i > 0]; f.version = (f.version ?? 0) + 1; showFit(); };
+    const th = el('th', { scope: 'col', className: i ? 'num' : '' }, b);
+    th.setAttribute('aria-sort', by === i ? (down ? 'descending' : 'ascending') : 'none');
+    return th;
+  });
+  const body = rows.map(row => {
+    const cells = [
+      rowLabel(f, row), fixed(row.observed, dec), fixed(row.calculated, dec), signed(row.residual, dec), f.relative ? '–' : sig(row.uncertainty),
+      sig(row.weighted), fixed(row.leverage, 3), Number.isFinite(row.studentised) ? fixed(row.studentised, 2) : '–', row.outlier ? 'yes' : '',
+    ];
+    const tr = el('tr', { tabIndex: 0, className: row.outlier ? 'outlier' : '', title: 'Show this line in the plot' },
+      ...cells.map((c, i) => el('td', { className: i ? 'num' : '' }, c)));
+    const go = () => showResidual(f, row);
+    tr.onclick = go;
+    tr.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); go(); } };
+    return tr;
+  });
+  return el('div', { className: 'scroll res' }, el('table', { className: 'stats' }, el('thead', {}, el('tr', {}, ...head)), el('tbody', {}, ...body)));
+}
+
+/** Select the assignment of a residual row and zoom the plot to it. */
+function showResidual(f, row) {
+  const id = rowKey(row), a = S.assignments.find(q => q.id === id);
+  const half = Math.max(30 * (S.stats.width || 0), 4 * Math.abs(row.residual), Math.abs(row.observed) * 1e-9);
+  if (a) { plot.selected = id; showAssignments(); rows.get(id)?.tr.scrollIntoView({ block: 'nearest' }); }
+  plot.setRange(row.observed - half, row.observed + half);
+  if (!a) say(`${rowLabel(f, row)} belongs to another band. Select that band to edit it.`);
+}
+
+/** Obs − calc against frequency or the upper J, on a small canvas; outliers are ringed. */
+function residualPlot(f) {
+  const rows = f.fit.statistics.residuals;
+  const by = el('select', {}, el('option', { value: 'freq' }, 'position'), el('option', { value: 'J' }, 'upper J'));
+  by.value = f.residualAxis ?? 'freq';
+  const canvas = el('canvas', { className: 'residuals' });
+  canvas.setAttribute('role', 'img');
+  const n = rows.filter(r => r.outlier).length;
+  canvas.setAttribute('aria-label', `Plot of the residuals of ${rows.length} lines${n ? `, ${n} outlier${n === 1 ? '' : 's'}` : ''}. The table below lists them.`);
+  const draw = () => drawResiduals(canvas, f, by.value);
+  by.onchange = () => { f.residualAxis = by.value; draw(); };
+  new ResizeObserver(draw).observe(canvas);
+  return el('div', {}, el('div', { className: 'row' }, el('label', {}, 'Obs − calc against ', by)), canvas);
+}
+
+function drawResiduals(canvas, f, axis) {
+  const w = canvas.clientWidth, h = canvas.clientHeight, dpr = devicePixelRatio || 1;
+  if (!w || !h) return;
+  canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+  const g = canvas.getContext('2d'), css = getComputedStyle(document.documentElement), c = k => css.getPropertyValue(k).trim();
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, h);
+  const pts = f.fit.statistics.residuals.map(r => ({ x: axis === 'J' ? f.labels?.[rowKey(r)]?.J : r.observed, y: r.residual, r }))
+    .filter(p => Number.isFinite(p.x) && Number.isFinite(p.y));
+  if (!pts.length) return;
+  const L = 56, R = 8, T = 8, B = 22;
+  let x0 = Math.min(...pts.map(p => p.x)), x1 = Math.max(...pts.map(p => p.x));
+  const ymax = Math.max(...pts.map(p => Math.abs(p.y))) * 1.15 || 1;
+  if (x1 === x0) { x0 -= 1; x1 += 1; } else { const pad = (x1 - x0) * 0.04; x0 -= pad; x1 += pad; }
+  const X = x => L + (x - x0) / (x1 - x0) * (w - L - R), Y = y => T + (1 - (y + ymax) / (2 * ymax)) * (h - T - B);
+  g.font = `11px ${css.fontFamily}`; g.fillStyle = c('--muted'); g.strokeStyle = c('--grid'); g.lineWidth = 1;
+  g.textAlign = 'right'; g.textBaseline = 'middle';
+  for (const t of ticks(-ymax, ymax, 4).list) {
+    const y = Math.round(Y(t.value)) + 0.5;
+    g.beginPath(); g.moveTo(L, y); g.lineTo(w - R, y); g.stroke(); g.fillText(t.label, L - 4, y);
+  }
+  g.textAlign = 'center'; g.textBaseline = 'top';
+  const tx = ticks(x0, x1, Math.max(2, Math.floor((w - L) / 90)));
+  for (const t of tx.list) g.fillText(t.label, X(t.value), h - B + 5);
+  if (tx.offset) { g.textAlign = 'left'; g.fillText(`+${tx.offset}`, 2, h - B + 5); }
+  g.strokeStyle = c('--axis');
+  g.beginPath(); g.moveTo(L, Math.round(Y(0)) + 0.5); g.lineTo(w - R, Math.round(Y(0)) + 0.5); g.stroke();
+  for (const p of pts) {
+    g.fillStyle = p.r.outlier ? c('--bad') : c('--sim');
+    g.beginPath(); g.arc(X(p.x), Y(p.y), 2.5, 0, 2 * Math.PI); g.fill();
+    if (p.r.outlier) { g.strokeStyle = c('--bad'); g.beginPath(); g.arc(X(p.x), Y(p.y), 6, 0, 2 * Math.PI); g.stroke(); }
+  }
+}
+
+function correlationTable(r) {
+  const labels = r.params.map(paramLabel), m = r.correlation, n = labels.length;
+  if (n < 2) return el('p', { className: 'hint' }, 'One parameter: nothing to correlate.');
+  if (n > 40) return el('p', { className: 'hint' }, 'Too many parameters to show the matrix. Diagnostics lists the strongly correlated pairs.');
+  const head = el('tr', {}, el('th', { scope: 'col' }, el('span', { className: 'sr' }, 'Parameter')),
+    ...labels.map((l, j) => { const th = el('th', { scope: 'col', title: l, className: 'num' }, String(j + 1)); th.setAttribute('aria-label', l); return th; }));
+  const body = labels.map((l, i) => el('tr', {}, el('th', { scope: 'row' }, `${i + 1}  ${l}`), ...labels.map((_, j) => {
+    const v = m[i][j];
+    if (v === null || !Number.isFinite(v)) return el('td', { className: 'num', title: 'not determined' }, '–');
+    const a = Math.abs(v), level = i === j ? 'diag' : a > 0.95 ? 'c3' : a > 0.8 ? 'c2' : a > 0.5 ? 'c1' : 'c0';
+    return el('td', { className: `num ${level} ${v < 0 ? 'neg' : 'pos'}`, title: `${l} and ${labels[j]}: ${fixed(v, 4)}` }, i === j ? '1' : fixed(v, 2));
+  })));
+  return el('div', {}, el('div', { className: 'scroll' }, el('table', { className: 'corr' }, el('thead', {}, head), el('tbody', {}, ...body))),
+    el('p', { className: 'hint' }, 'Blue: positive, orange: negative. Stronger colour above 0.5 and 0.8; bold above 0.95, where the lines fix mainly a combination of the two.'));
+}
+
+function diagnostics(r) {
+  const st = r.statistics, out = [];
+  const labelOf = t => { const i = st.parameters.findIndex(q => q.param === t); return i < 0 ? t : paramLabel(r.params[i]); };
+  for (const c of st.combinations ?? []) {
+    const terms = c.parameters.map((p, k) => `${k ? (p.coefficient < 0 ? ' − ' : ' + ') : p.coefficient < 0 ? '−' : ''}${fixed(Math.abs(p.coefficient), 2)} × ${labelOf(p.param)}`).join('');
+    out.push(el('p', {}, c.discarded
+      ? `Not determined: the lines do not fix the combination ${terms}. Its constants keep their starting values along it.`
+      : `Nearly degenerate (relative singular value ${sig(c.relative_singular_value)}): the lines hardly fix the combination ${terms}.`));
+  }
+  for (const p of st.correlated_pairs ?? []) out.push(el('p', {}, `${labelOf(p.params[0])} and ${labelOf(p.params[1])} are correlated by ${fixed(p.value, 4)}${p.nearly_degenerate ? ': nearly degenerate' : ''}.`));
+  if (!out.length) out.push(el('p', {}, 'Every combination of the fitted constants is well determined.'));
+  out.push(el('p', { className: 'hint' }, `${st.rank} of ${st.n_params} combinations determined. To fix a problem named here: fix a constant, constrain it, give it a prior, or assign other kinds of lines.`));
+  return out;
+}
+
+// ---- tools built on the line fit ---------------------------------------------------------
+
+function fitTools(f, stale) {
+  const make = (text, title, act) => {
+    const b = el('button', { title, disabled: stale || fitting }, text);
+    b.onclick = () => runTool(f, b, act);
+    return b;
+  };
+  const tool = (kind, path) => async () => ({ kind, data: await call('POST', path, { json: {} }) });
+  return el('div', { className: 'row tools-row' },
+    make('Reject outliers and refit', `Switch off the worst line beyond the outlier threshold (${sig(S.state.fit_options.outlier_threshold)}) and fit again, until no line is beyond it`, rejectOutliers),
+    make('Round constants', 'Round each constant to the fewest digits the lines allow, refitting the others (Le Roy)', tool('round', 'fit/round')),
+    make('Test parameters', 'Which fitted constants are significant, and which other constants would improve the fit', tool('tests', 'fit/tests')),
+    make('Check derivatives', 'Compare the derivatives that the fit uses with finite differences', tool('derivatives', 'fit/derivatives')),
+    make('Predicted uncertainties', 'Download every line of this band with the uncertainty of its position from this fit', async () => { await download('predicted'); return null; }));
+}
+
+async function runTool(f, button, act) {
+  button.disabled = true; busy(1);
+  try {
+    await settled();
+    const tool = await act();
+    if (tool && fit === f) { f.tool = tool; f.version = (f.version ?? 0) + 1; }
+  } catch (e) { report(e); } finally { busy(-1); button.disabled = false; showFit(); }
+}
+
+async function rejectOutliers() {
+  const before = S, r = await call('POST', 'fit/outliers', { json: {} });
+  fit = { ...r, kind: 'lines', inputs: fitInputs(before, 'lines'), units: before.state.units, accepted: false };
+  const n = r.rejected.length;
+  say(n ? `${n} line${n === 1 ? '' : 's'} switched off in this fit. Accept or discard it.` : 'No line is beyond the outlier threshold.');
+  return null;
+}
+
+function toolResult(f) {
+  const { kind, data } = f.tool;
+  if (kind === 'round') {
+    const apply = el('button', {}, 'Use rounded values');
+    apply.onclick = async () => {
+      try {
+        await post('fit/values', { values: data.values.map(({ state, name, band, value }) => ({ state, name, band, value })) });
+        say('Rounded values set. Undo restores the old ones.');
+      } catch (e) { report(e); }
+    };
+    return section('Rounded constants', true, statTable(['Parameter', 'Rounded', 'Rounding sensitivity'], data.values.map(v =>
+      el('tr', {}, el('th', { scope: 'row' }, boundLabel(v.state, v.name, v.band)), el('td', { className: 'num' }, minus(v.text)), el('td', { className: 'num' }, statNumber(v.sensitivity))))),
+    el('p', {}, `σ̄ is ${statNumber(data.sigma_before)} before rounding and ${statNumber(data.sigma_after)} after. Quote the rounded values with the errors of the full fit.`),
+    el('div', { className: 'row' }, apply));
+  }
+  if (kind === 'tests') {
+    const rows = data.tests.map(x => el('tr', { className: x.error ? '' : x.significant ? 'good' : '' },
+      el('th', { scope: 'row' }, x.param === 'te te' ? 'Te' : x.param), el('td', {}, x.action === 'remove' ? 'fitted' : 'not fitted'),
+      ...(x.error ? [el('td', { colSpan: 4 }, x.error)] : [el('td', { className: 'num' }, statNumber(x.t)),
+        el('td', { className: 'num' }, x.p_value < 1e-4 ? '< 0.0001' : fixed(x.p_value, 4)), el('td', { className: 'num' }, statNumber(x.delta_bic)),
+        el('td', {}, x.action === 'remove' ? (x.significant ? 'needed' : 'could be fixed') : (x.significant ? 'would help' : 'not needed'))])));
+    return section('Parameter tests', true, statTable(['Parameter', 'Now', 't', 'F-test p', 'ΔBIC', 'Verdict'], rows),
+      el('p', { className: 'hint' }, 'Each test compares the fit with and without the constant. p below 0.05: significant. ΔBIC is the larger fit minus the smaller; negative favours the larger.'));
+  }
+  return section('Derivative check', true, statTable(['Parameter', 'Largest relative difference', 'At line'], data.derivatives.map(x =>
+    el('tr', { className: x.max_relative_difference > 1e-4 ? 'weak' : '' }, el('th', { scope: 'row' }, x.param),
+      el('td', { className: 'num' }, statNumber(x.max_relative_difference)), el('td', { className: 'num' }, x.ids.map(i => f.labels?.[idKey(i)]?.label ?? idKey(i)).join(' + '))))),
+  el('p', { className: 'hint' }, 'Values around 1e-6 or below are normal. Large values point at a model error or at levels that swap within the step.'));
+}
+
+// ---- fit options ---------------------------------------------------------------------------
+
+const optionPost = (k, v) => post('update', { fit_options: { [k]: v } });
+function optText(id, k, { empty = false, whole = false } = {}) {
+  return new Field($(id), {
+    text: true, get: () => S?.state.fit_options[k] ?? '', errors: $(id).parentElement,
+    format: v => v === '' ? '' : minus(String(v)),
+    send: t => {
+      const s = t.replace(/[−–]/g, '-'), v = Number(s);
+      if (!t && empty) return optionPost(k, null);
+      if (!NUMBER.test(s) || !(v > 0) || whole && !Number.isInteger(v)) {
+        return Promise.reject(new Error(whole ? 'Enter a whole number above 0.' : empty ? 'Enter a number above 0, or leave it empty.' : 'Enter a number above 0.'));
+      }
+      return optionPost(k, v);
+    },
+  });
+}
+optText('opt-uncertainty', 'default_uncertainty', { empty: true });
+optText('opt-tuning', 'robust_tuning', { empty: true });
+optText('opt-iterations', 'max_iterations', { whole: true });
+optText('opt-outliers', 'outlier_threshold');
+for (const [id, k] of [['opt-method', 'method'], ['opt-robust', 'robust']]) {
+  $(id).onchange = e => optionPost(k, e.target.value).catch(err => { e.target.value = S.state.fit_options[k]; report(err); });
+}
+for (const [id, k] of [['opt-scale', 'scale_errors'], ['opt-merge', 'merge_blends']]) {
+  $(id).onchange = e => optionPost(k, e.target.checked).catch(err => { e.target.checked = S.state.fit_options[k]; report(err); });
+}
+
+/** The constants that constraints and priors can name: [state, name, band id]. */
+function constantChoices() {
+  const now = S.state.band.id, rot = S.state.mode === 'rotational';
+  const energy = S.model.constants.filter(c => FITTABLE.includes(c.kind));
+  return [...(rot ? [] : [['te', 'te', now]]), ...(rot ? ['ground'] : ['ground', 'excited']).flatMap(st => energy.map(c => [st, c.name, now]))];
+}
+function constantSelect(value, choices, label, onchange) {
+  const key = k => k.join('.'), list = choices.some(k => key(k) === key(value)) ? choices : [value, ...choices];
+  const s = el('select', {}, ...list.map(k => el('option', { value: key(k) }, boundLabel(...k))));
+  s.value = key(value);
+  s.setAttribute('aria-label', label);
+  s.onchange = () => onchange(s.value.split('.'));
+  return s;
+}
+function numberBox(value, label, onchange) {
+  const i = textInput(label);
+  i.value = minus(String(value));
+  i.onchange = () => {
+    const s = i.value.trim().replace(/[−–]/g, '-');
+    if (!NUMBER.test(s)) { i.setAttribute('aria-invalid', 'true'); say(`${label}: enter a number.`); return; }
+    i.removeAttribute('aria-invalid');
+    onchange(Number(s));
+  };
+  return i;
+}
+
+function showOptions() {
+  const o = S.state.fit_options, box = $('fit-options');
+  $('opt-method').value = o.method; $('opt-robust').value = o.robust;
+  $('opt-scale').checked = o.scale_errors; $('opt-merge').checked = o.merge_blends;
+  $('opt-tuning').disabled = o.robust === 'none';
+  const key = JSON.stringify([o.constraints, o.priors, o.calibrate, S.datasets.map(d => [d.id, d.name]), S.model.constants, S.state.band.id, S.state.mode, S.bands.map(b => b.title)]);
+  if (box.dataset.key === key) return;
+  box.dataset.key = key;
+  const choices = constantChoices(), cal = $('opt-calibrate');
+  cal.hidden = !S.datasets.length;
+  cal.lastElementChild.replaceChildren(...S.datasets.map(d => {
+    const s = el('select', {}, ...[['none', 'no'], ['offset', 'offset'], ['scale', 'scale'], ['both', 'offset and scale']].map(([v, t]) => el('option', { value: v }, t)));
+    s.value = o.calibrate[d.id] ?? 'none';
+    s.setAttribute('aria-label', `Calibrate ${d.name}`);
+    s.onchange = () => optionPost('calibrate', { ...o.calibrate, [d.id]: s.value }).catch(report);
+    return el('label', {}, el('span', {}, d.name), s);
+  }));
+  const send = (k, list) => optionPost(k, list).catch(e => { box.dataset.key = ''; showOptions(); report(e); });
+  $('opt-constraints').replaceChildren(...o.constraints.map((c, i) => {
+    const change = part => send('constraints', o.constraints.map((x, k) => k === i ? { ...x, ...part } : x));
+    const drop = el('button', { className: 'plain', title: 'Remove this constraint' }, '×');
+    drop.setAttribute('aria-label', `Remove the constraint on ${boundLabel(...c.param)}`);
+    drop.onclick = () => send('constraints', o.constraints.filter((_, k) => k !== i));
+    return el('div', { className: 'rule' }, constantSelect(c.param, choices, 'Constrained constant', v => change({ param: v })), el('span', {}, '='),
+      numberBox(c.factor, 'Factor', v => change({ factor: v })), el('span', {}, '×'), constantSelect(c.source, choices, 'Source constant', v => change({ source: v })),
+      el('span', {}, '+'), numberBox(c.offset, 'Offset', v => change({ offset: v })), drop);
+  }));
+  $('opt-priors').replaceChildren(...o.priors.map((c, i) => {
+    const change = part => send('priors', o.priors.map((x, k) => k === i ? { ...x, ...part } : x));
+    const drop = el('button', { className: 'plain', title: 'Remove this prior' }, '×');
+    drop.setAttribute('aria-label', `Remove the prior on ${boundLabel(...c.param)}`);
+    drop.onclick = () => send('priors', o.priors.filter((_, k) => k !== i));
+    return el('div', { className: 'rule' }, constantSelect(c.param, choices, 'Constant with a prior', v => change({ param: v })), el('span', {}, '='),
+      numberBox(c.value, 'Prior value', v => change({ value: v })), el('span', {}, '±'), numberBox(c.uncertainty, 'Prior uncertainty', v => change({ uncertainty: v })), drop);
+  }));
+  $('add-constraint').disabled = choices.length < 2;
+  $('add-prior').disabled = !choices.length;
+}
+const constantValue = ([state, name]) => state === 'te' ? S.state.te : S.state.constants[state][name];
+$('add-constraint').onclick = () => {
+  const c = constantChoices(), ex = c.find(k => k[0] === 'excited');
+  const param = ex ?? c[1], source = (ex && c.find(k => k[0] === 'ground' && k[1] === ex[1])) ?? c[0];
+  post('update', { fit_options: { constraints: [...S.state.fit_options.constraints, { param, source, factor: 1, offset: 0 }] } }).catch(report);
+};
+$('add-prior').onclick = () => {
+  const c = constantChoices(), param = c.find(k => k[0] !== 'te') ?? c[0], v = constantValue(param);
+  post('update', { fit_options: { priors: [...S.state.fit_options.priors, { param, value: v, uncertainty: Math.abs(v) * 0.01 || 1e-6 }] } }).catch(report);
+};
+
+// ---- assignments from an SPFIT .lin file ------------------------------------------------
+
+$('import-lin').onclick = () => $('lin-file').click();
+$('lin-file').onchange = async e => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file || !S) return;
+  const unit = el('select', { id: 'lin-unit' }, ...Object.entries(UNIT).map(([v, t]) => el('option', { value: v }, t)));
+  unit.value = 'MHz';
+  const answer = await ask(`Import assignments from ${file.name}`, [
+    el('p', {}, el('label', { htmlFor: 'lin-unit' }, 'Positions in '), unit),
+    `The quantum numbers of each level must be those of the model, in its order: ${S.model.qn_names.join(', ')}. Lines at the same position become blends.`],
+  [['Cancel', ''], ['Import', 'yes', true]]);
+  if (!answer) return;
+  try {
+    const text = await file.text();
+    const doc = await change(() => call('POST', 'import/lin', { body: new Blob([text]), query: { unit: unit.value } }));
+    const r = doc.imported, missed = r.unmatched, n = r.added + r.replaced;
+    say(`Imported ${n} assignment${n === 1 ? '' : 's'} from ${file.name}${r.replaced ? ` (${r.replaced} replaced)` : ''}. Undo removes them.`);
+    if (missed.length || r.note) {
+      await ask('Not everything was imported', [...(r.note ? [r.note] : []),
+        ...(missed.length ? [`${missed.length} line${missed.length === 1 ? '' : 's'} did not match a level of this model:`,
+          el('ul', {}, ...missed.slice(0, 200).map(m => el('li', {}, `Line ${m.line}: ${m.text}`)))] : [])],
+      [['OK', 'ok', true]]);
+    }
+  } catch (err) { if (err.kind === 'rejected') notice(`${file.name} was not imported. ${err.message}`); else report(err); }
+};
+
 // ---- tables of levels and lines -------------------------------------------------------
 
 const PAGE = 200;
@@ -1152,24 +1607,272 @@ $('table-save').onclick = () => {
   download(k, { format: 'tsv', filter: table.filter[k], sort: by, descending: down ? 1 : 0 }, 'table');
 };
 
-// ---- data sets and files --------------------------------------------------------------
+// ---- data sets: tabs above the plot, the Data section on the left ----------------------
+
+const dataPath = id => `data/${encodeURIComponent(id)}`;
+let renaming = null;                      // id of the tab whose name is being edited
+
+async function selectData(id) {
+  if (!S || currentData()?.id === id) return;
+  try { await post(dataPath(id), { select: true }); } catch (e) { report(e); }
+}
+
+function removeData(d) {
+  change(() => call('DELETE', dataPath(d.id))).then(() => say(`${d.name} removed. Undo brings it back.`)).catch(report);
+}
+
+/** The tabs above the plot: one per data set, or "Simulation" when there is none. */
+const viewTabs = new Map();               // id -> {wrap, tab, name, swatch}
+function showViews() {
+  const box = $('views'), cur = currentData();
+  const key = JSON.stringify([S.datasets.map(d => [d.id, d.name, d.current, seriesSlot.get(d.id)]), renaming]);
+  if (box.dataset.key === key) return;
+  box.dataset.key = key;
+  const held = box.contains(document.activeElement) && document.activeElement.getAttribute('role') === 'tab';
+  const list = S.datasets.length ? S.datasets : [{ id: 'sim', name: 'Simulation', current: true, simulation: true }];
+  for (const id of [...viewTabs.keys()]) if (!list.some(d => d.id === id)) { viewTabs.get(id).wrap.remove(); viewTabs.delete(id); }
+  const nodes = list.map(d => {
+    let t = viewTabs.get(d.id);
+    if (!t) viewTabs.set(d.id, t = makeTab(d));
+    t.data = d;
+    if (t.name.textContent !== d.name) t.name.textContent = d.name;
+    t.tab.title = d.simulation ? 'The simulation by itself. Import data to compare.' : `${d.name}. Double-click or F2 to rename.`;
+    t.tab.setAttribute('aria-selected', d.current);
+    t.tab.tabIndex = d.current ? 0 : -1;
+    t.wrap.classList.toggle('sel', d.current);
+    if (!d.simulation) t.swatch.style.background = `var(--data-${seriesSlot.get(d.id)})`;
+    const editing = renaming === d.id;
+    t.tab.hidden = editing; t.close && (t.close.hidden = editing);
+    if (editing && !t.input) t.wrap.prepend(t.input = renameInput(d));
+    if (!editing && t.input) { t.input.remove(); t.input = null; }
+    return t.wrap;
+  });
+  if (nodes.some((n, i) => box.children[i] !== n) || box.children.length !== nodes.length) box.replaceChildren(...nodes);
+  const sel = `view-${cur?.id ?? 'sim'}`;
+  $('plot').setAttribute('aria-labelledby', sel);
+  if (held && !renaming) $(sel)?.focus();
+}
+
+function makeTab(d) {
+  const swatch = el('i', { className: 'swatch' }), name = el('span', { className: 'name' });
+  const tab = el('button', { id: `view-${d.id}` }, ...(d.simulation ? [] : [swatch]), name);
+  tab.setAttribute('role', 'tab'); tab.setAttribute('aria-controls', 'plot');
+  const wrap = el('div', { className: 'vtab' }, tab);
+  wrap.setAttribute('role', 'presentation');
+  const t = { wrap, tab, name, swatch, data: d, close: null, input: null };
+  tab.onkeydown = e => tabKey(e, t);
+  if (d.simulation) return t;
+  const close = el('button', { className: 'close', tabIndex: -1, title: 'Remove this data (Delete)' }, '×');
+  close.setAttribute('aria-hidden', 'true');
+  close.onclick = () => removeData(t.data);
+  wrap.append(close);
+  t.close = close;
+  tab.onclick = () => selectData(t.data.id);
+  tab.ondblclick = () => startRename(t.data.id);
+  wrap.oncontextmenu = e => { e.preventDefault(); tabMenu(t, e.clientX, e.clientY); };
+  return t;
+}
+
+function tabKey(e, t) {
+  const tabs = [...$('views').querySelectorAll('[role=tab]')], i = tabs.indexOf(t.tab);
+  const go = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: tabs.length - 1 }[e.key];
+  if (go !== undefined) {
+    e.preventDefault();
+    const next = tabs.at(go % tabs.length);
+    next.focus();
+    selectData(next.id.slice(5));
+  } else if (t.data.simulation) {
+    return;
+  } else if (e.key === 'F2') { e.preventDefault(); startRename(t.data.id); }
+  else if (e.key === 'Delete') { e.preventDefault(); removeData(t.data); }
+  else if (e.key === 'ContextMenu' || e.key === 'F10' && e.shiftKey) {
+    e.preventDefault();
+    const r = t.tab.getBoundingClientRect();
+    menuOpened = performance.now();
+    tabMenu(t, r.left + 8, r.bottom);
+  }
+}
+
+function tabMenu(t, x, y) {
+  openMenu([['Rename…', () => startRename(t.data.id)], ['Remove', () => removeData(t.data)]], x, y, t.tab, `${t.data.name}`);
+}
+
+function startRename(id) {
+  if (!S?.datasets.some(d => d.id === id)) return;
+  renaming = id;
+  showViews();
+  viewTabs.get(id)?.input?.select();
+  viewTabs.get(id)?.input?.focus();
+}
+
+/** The box that replaces a tab while it is renamed: Enter or leaving it saves, Esc cancels. */
+function renameInput(d) {
+  const input = el('input', { type: 'text', value: d.name, maxLength: 100, className: 'rename', autocomplete: 'off', spellcheck: false });
+  input.setAttribute('aria-label', `New name for ${d.name}`);
+  let done = false;
+  const finish = async save => {
+    if (done) return;
+    done = true;
+    const name = input.value.trim();
+    renaming = null;
+    showViews();
+    $(`view-${d.id}`)?.focus();
+    if (!save || name === d.name) return;
+    if (!name) { say('A name cannot be empty. The old one is kept.'); return; }
+    try { await post(dataPath(d.id), { name }); say(`Renamed to ${name}. Undo brings the old name back.`); } catch (e) { report(e); }
+  };
+  input.onkeydown = e => {
+    if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false); }
+  };
+  input.onblur = () => finish(true);
+  return input;
+}
+
+// The Data section shows the data set of the selected tab.
+const dataFields = [['data-name', 'name'], ['data-shift', 'shift'], ['data-scale', 'scale'], ['data-offset', 'offset'], ['data-x-scale', 'x_scale']]
+  .map(([id, k]) => new Field($(id), {
+    text: k === 'name', get: () => currentData()?.[k], steps: k === 'name' ? null : stepValue,
+    send: (v, key) => {
+      const d = currentData();
+      if (!d) return Promise.reject(new Error('No data is selected.'));
+      return post(dataPath(d.id), { [k]: v, ...merged(key) }, key);
+    },
+  }));
 
 function showData() {
-  const list = $('datasets'), key = JSON.stringify([S.datasets, S.state.units]);
-  if (list.dataset.key === key) return;
-  list.dataset.key = key;
-  $('no-data').hidden = !!S.datasets.length;
-  list.replaceChildren(...S.datasets.map(d => {
-    const drop = el('button', { className: 'plain', title: 'Remove' }, '×'), swatch = el('i', { className: 'swatch' });
-    drop.setAttribute('aria-label', `Remove ${d.name}`);
-    drop.onclick = () => change(() => call('DELETE', `data/${encodeURIComponent(d.id)}`)).catch(report);
-    swatch.style.background = `var(--data-${seriesSlot.get(d.id)})`;
-    const span = d.x_max - d.x_min, dec = span > 0 ? Math.min(6, Math.max(0, 3 - Math.floor(Math.log10(span)))) : 3;
-    const skipped = d.skipped ? `, ${d.skipped} line${d.skipped === 1 ? '' : 's'} skipped` : '';
-    return el('li', {}, swatch, el('span', { className: 'name', title: d.name }, d.name), drop,
-      el('small', {}, `${d.n.toLocaleString('en')} points, ${fixed(d.x_min, dec)} to ${fixed(d.x_max, dec)}${skipped}`));
+  const d = currentData();
+  $('no-data').hidden = !!d; $('data-props').hidden = !d;
+  if (!d) return;
+  const key = JSON.stringify([d, S.state.units, S.bands.map(b => [b.id, b.title])]);
+  if ($('data-props').dataset.key === key) return;
+  $('data-props').dataset.key = key;
+  const span = d.x_max - d.x_min, dec = span > 0 ? Math.min(6, Math.max(0, 3 - Math.floor(Math.log10(span)))) : 3;
+  const skipped = d.skipped ? ` (${d.skipped.toLocaleString('en')} line${d.skipped === 1 ? '' : 's'} skipped)` : '';
+  const read = READ_AS[d.read_as] ?? d.read_as;
+  const facts = [['File', d.file], ['Points', d.n.toLocaleString('en') + skipped],
+    ['Range', `${fixed(d.x_min, dec)} to ${fixed(d.x_max, dec)} ${UNIT[S.state.units]}`],
+    ['Read as', d.read_as === S.state.units ? read : `${read}, converted`]];
+  $('data-facts').replaceChildren(...facts.flatMap(([k, v]) => [el('dt', {}, k), el('dd', { title: v }, v)]));
+  $('data-fit').checked = d.fit;
+  const box = $('data-bands');
+  box.hidden = S.bands.length < 2;
+  box.lastElementChild.replaceChildren(...S.bands.map(b => {
+    const c = el('input', { type: 'checkbox', checked: !d.bands.length || d.bands.includes(b.id) });
+    c.dataset.id = b.id;
+    c.onchange = () => {
+      const on = [...box.querySelectorAll('input:checked')].map(i => i.dataset.id);
+      if (!on.length) { c.checked = true; say('Keep at least one band.'); return; }
+      post(dataPath(d.id), { bands: on.length === S.bands.length ? [] : on }).catch(e => { $('data-props').dataset.key = ''; showData(); report(e); });
+    };
+    return el('label', {}, c, b.title);
   }));
 }
+$('data-fit').onchange = e => {
+  const d = currentData();
+  if (d) post(dataPath(d.id), { fit: e.target.checked }).catch(err => { e.target.checked = d.fit; report(err); });
+};
+for (const id of ['data-import', 'no-data-import', 'tab-import']) $(id).onclick = () => $('data-file').click();
+$('no-data-simulate').onclick = () => {
+  plot.showFull();
+  canvas.focus();
+  say('The plot shows the simulation. Change the constants and parameters on the left; the plot follows.');
+};
+
+// ---- menus -----------------------------------------------------------------------------
+
+let menuOpened = 0, menuBack = null;      // when a menu was opened by a key; where focus returns
+const menuItems = () => [...$('menu').querySelectorAll('[role=menuitem]:not(:disabled)')];
+
+/** A menu at (x, y) of the window. `items` are [label, action] or '-' for a line between groups. */
+function openMenu(items, x, y, back, label = 'Plot') {
+  const m = $('menu');
+  hideNear(); $('tip').hidden = true;
+  m.setAttribute('aria-label', label);
+  m.replaceChildren(...items.map(it => {
+    if (it === '-') { const line = el('div', { className: 'msep' }); line.setAttribute('role', 'separator'); return line; }
+    const [text, act] = it, b = el('button', { tabIndex: -1 }, text);
+    b.setAttribute('role', 'menuitem');
+    b.onclick = () => { closeMenu(); act(); };
+    return b;
+  }));
+  menuBack = back;
+  m.hidden = false;
+  const w = m.offsetWidth, h = m.offsetHeight;
+  m.style.left = `${clamp(x, 4, innerWidth - w - 4)}px`;
+  m.style.top = `${y + h > innerHeight - 4 ? Math.max(4, y - h) : y}px`;
+  menuItems()[0]?.focus();
+}
+function closeMenu(focus = true) {
+  if ($('menu').hidden) return;
+  $('menu').hidden = true;
+  if (focus) menuBack?.focus({ preventScroll: true });
+}
+$('menu').addEventListener('keydown', e => {
+  const b = menuItems(), i = b.indexOf(document.activeElement);
+  const go = { ArrowDown: (i + 1) % b.length, ArrowUp: (i - 1 + b.length) % b.length, Home: 0, End: b.length - 1 }[e.key];
+  if (go !== undefined) { e.preventDefault(); b[go]?.focus(); }
+  else if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); e.stopPropagation(); closeMenu(); }
+});
+
+/** The menu of the plot at frequency f; `hit` is the assignment whose marker was clicked. */
+function plotMenu(f, x, y, hit, cx, cy) {
+  const a = hit && S.assignments.find(q => q.id === hit), line = plot.nearest(f, 40, 1)[0], here = showFreq(f);
+  const items = [];
+  if (a) items.push([`Remove assignment ${a.label}`, () => post('assignments/remove', { ids: [a.id] })
+    .then(() => say(`${a.label} removed. Undo brings it back.`)).catch(report)], '-');
+  if (line) items.push([`Assign line here: ${line.label}…`, () => assignNearest(line)]);
+  items.push(['Lines near here', () => openNear(f, x, y)], '-',
+    ['Zoom in here', () => plot.zoom(0.5, f)], ['Zoom out', () => plot.zoom(2, f)], ['Full range', () => plot.showFull()], '-');
+  if (line && S.state.mode === 'electronic') items.push([`Set Te so ${line.label} lands here`, () => teToHere(line, f)]);
+  items.push([`Copy frequency ${here}`, () => copyText(here)]);
+  if (currentData()) items.push(['Rename this plot…', () => startRename(currentData().id)]);
+  items.push(['Export visible range…', exportVisible], '-',
+    [plot.simulation ? 'Hide simulation' : 'Show simulation', () => { plot.simulation = !plot.simulation; showView(); plot.draw(); }],
+    [plot.sticks ? 'Hide lines (sticks)' : 'Show lines (sticks)', () => $('sticks').click()]);
+  openMenu(items, cx, cy, canvas);
+}
+
+canvas.addEventListener('keydown', e => {
+  if (e.key !== 'ContextMenu' && !(e.key === 'F10' && e.shiftKey)) return;
+  e.preventDefault();
+  const f = plot.cursor ?? (plot.lo + plot.hi) / 2, x = plot.x(f), y = (plot.L?.sim[0] ?? 40) + 10;
+  const r = canvas.getBoundingClientRect();
+  menuOpened = performance.now();
+  if (S) plotMenu(f, x, y, null, r.left + x, r.top + y);
+});
+
+/** The simulated line behind a drawn one, with its quantum numbers. */
+async function lineAt(l) {
+  const { lines } = await call('GET', 'near', { query: { freq: l.freq, tol: Math.max(plot.perPixel / 2, Math.abs(l.freq) * 1e-12) } });
+  return lines.find(q => fullLabel(q) === l.label) ?? lines[0] ?? null;
+}
+async function assignNearest(l) {
+  try { const q = await lineAt(l); if (q) startAssign(q); else say('No simulated line here.'); } catch (e) { report(e); }
+}
+async function teToHere(l, f) {
+  try {
+    const q = await lineAt(l);
+    if (!q) return;
+    if (q.band && q.band !== S.state.band.id) { say(`${q.label} belongs to ${q.band_name}. Select that band first.`); return; }
+    const te = Number((S.state.te + f - q.freq).toFixed(decimals()));
+    await post('update', { te });
+    say(`Te set to ${te}. Undo brings the old value back.`);
+  } catch (e) { report(e); }
+}
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); say(`Copied ${text}.`); } catch { say(`Could not copy. The frequency is ${text}.`); }
+}
+async function exportVisible() {
+  const cur = currentData(), range = `${showFreq(plot.lo)} to ${showFreq(plot.hi)} ${UNIT[S.state.units]}`;
+  const what = cur ? await ask('Export the visible range', [`From ${range}. Which spectrum?`, `The measured one is ${cur.name}, with its shift, scale and offset.`],
+    [['Cancel', ''], ['Measured', 'data'], ['Simulated', 'sim', true]]) : 'sim';
+  await settled();
+  if (what === 'sim') download('spectrum', exportRange('view'));
+  else if (what === 'data') download('data', { id: cur.id, lo: plot.lo, hi: plot.hi });
+}
+
+// ---- dialogs and files ----------------------------------------------------------------
 
 /** Show a dialog. `body` holds strings or nodes; `buttons` are [label, value, primary?]. */
 function ask(title, body, buttons) {
@@ -1190,23 +1893,67 @@ function ask(title, body, buttons) {
   return reply;
 }
 
+/** Read each file, show what it holds, and add it, or add it and fit the simulation to it. */
 async function importData(files) {
   if (!S) return;
-  const radio = (value, label, checked) =>
-    el('label', {}, el('input', { type: 'radio', name: 'x-unit', value, checked }), label);
-  const choice = el('fieldset', {}, el('legend', {}, 'Unit of the first column'),
-    radio('native', `${UNIT[S.state.units]} (session unit)`, true), radio('nm', 'nm (vacuum wavelength)', false));
-  const answer = await ask(files.length === 1 ? 'Import data' : `Import ${files.length} files`,
-    [el('ul', {}, ...files.map(f => el('li', {}, f.name))), choice], [['Cancel', ''], ['Import', 'ok', true]]);
-  if (answer !== 'ok') return;
-  const x_unit = choice.querySelector(':checked').value, failed = [];
-  let n = 0;
-  for (const f of files) {
-    try { await change(() => call('POST', 'data', { body: f, query: { name: f.name, x_unit } })); n++; }
-    catch (e) { failed.push(`${f.name}: ${e.message}`); if (e.kind !== 'rejected') break; }
+  for (const f of files) if (!(await importOne(f))) break;
+}
+
+async function importOne(file) {
+  let p;
+  busy(1);
+  try { p = await call('POST', 'data/preview', { body: file, query: { name: file.name } }); }
+  catch (e) {
+    if (e.kind === 'rejected') notice(`${file.name} was not imported. ${e.message}`); else report(e);
+    return e.kind === 'rejected';
+  } finally { busy(-1); }
+  const num = v => minus(String(Number(v.toPrecision(10))));
+  const unit = el('select', { id: 'import-unit' }, ...Object.entries(READ_AS).map(([v, t]) => el('option', { value: v }, t)));
+  unit.value = p.guess;
+  const skipped = p.skipped ? ` (${p.skipped.toLocaleString('en')} other lines skipped)` : '';
+  const facts = el('dl', {}, el('dt', {}, 'Points'), el('dd', {}, p.n.toLocaleString('en') + skipped),
+    el('dt', {}, 'Range'), el('dd', {}, `${num(p.x_min)} to ${num(p.x_max)}`),
+    el('dt', {}, el('label', { htmlFor: 'import-unit' }, 'Positions in')), el('dd', {}, unit));
+  const guess = p.guess === S.state.units ? 'The positions look like the units of the page.'
+    : `The positions look like ${READ_AS[p.guess]}. Change this if it is wrong.`;
+  const answer = await ask(`Import ${p.name}`, [facts, el('p', { className: 'hint' }, guess),
+    'Set up simulation also shows the range of the data, switches to its units and, if needed, moves Te into it.'],
+  [['Cancel', ''], ['Import', 'add'], ['Import and set up simulation', 'setup', true]]);
+  if (!answer) return true;
+  const chosen = unit.value, done = [];
+  try {
+    if (answer === 'setup' && chosen in PER_WAVENUMBER && chosen !== S.state.units) {
+      await post('update', { units: chosen });
+      done.push(`units ${UNIT[chosen]}`);
+    }
+    const x_unit = chosen === S.state.units ? 'native' : chosen;
+    await change(() => call('POST', 'data', { query: { preview: p.key, x_unit } }));
+    notice(null);
+    if (answer === 'setup') await setUpSimulation(done); else say(`Imported ${p.name}.`);
+  } catch (e) {
+    if (e.kind === 'rejected') notice(`${p.name} was not imported. ${e.message}`); else report(e);
+    return e.kind === 'rejected';
   }
-  notice(failed.length ? `Not imported. ${failed.join(' ')}` : null);
-  if (n) say(`Imported ${n} file${n === 1 ? '' : 's'}.`);
+  return true;
+}
+
+/** Show the range of the new data set and move the simulation into it. */
+async function setUpSimulation(done) {
+  await settled();
+  const d = currentData();
+  if (!d) return;
+  const lo = d.x_min, hi = d.x_max, st = S.stats;
+  if (S.state.mode === 'electronic') {
+    const centre = Number(((lo + hi) / 2).toFixed(clamp(4 - Math.floor(Math.log10(hi - lo || 1)), 0, 10)));
+    const inside = st.n_lines && st.freq_max >= lo && st.freq_min <= hi;
+    const move = !inside || await ask('Move Te?', [`The simulation already overlaps ${d.name}. Move Te to the centre of the data, ${centre}?`],
+      [['Keep Te', 'keep', true], ['Move Te', 'move']]) === 'move';
+    if (move) { await post('update', { te: centre }); done.push(`Te ${centre}`); }
+  }
+  await settled();
+  const pad = (hi - lo) * 0.02 || Math.abs(lo) * 1e-6 || 1;
+  plot.setRange(lo - pad, hi + pad);
+  say(`Imported ${d.name}${done.length ? `: ${done.join(', ')}` : ''}. The plot shows the range of the data.`);
 }
 
 async function openProject(file) {
@@ -1280,6 +2027,243 @@ onFiles('drop', async e => {
   if (data.length) await importData(data);
 });
 
+// ---- ab initio --------------------------------------------------------------------------
+
+const AB = { job: null, options: null, following: false, checkTimer: 0, checkSeq: 0 };
+const AB_FIELDS = { xyz: 'ab-xyz', units: 'ab-units', charge: 'ab-charge', multiplicity: 'ab-mult', method: 'ab-method',
+  basis: 'ab-basis', isotopes: 'ab-isotopes', state: 'ab-state', optimize: 'ab-optimize', frequencies: 'ab-frequencies' };
+const AB_WATER = 'O   0.000000   0.000000   0.117300\nH   0.000000   0.757200  -0.469200\nH   0.000000  -0.757200  -0.469200';
+const AB_STAGES = { start: 'Starting', optimize: 'Optimising the geometry', scf: 'Final SCF', properties: 'Dipole moment', frequencies: 'Harmonic frequencies' };
+
+function abInput() {
+  const v = id => $(id).value.trim();
+  return { xyz: $('ab-xyz').value, units: v('ab-units'), charge: v('ab-charge') || '0', multiplicity: v('ab-mult') || null,
+    method: v('ab-method'), basis: v('ab-basis'), isotopes: v('ab-isotopes'), state: v('ab-state'),
+    optimize: $('ab-optimize').checked, frequencies: $('ab-frequencies').checked };
+}
+/** Show a message of the server next to the input it is about. */
+function abError(message, field) {
+  for (const id of Object.values(AB_FIELDS)) $(id).removeAttribute('aria-invalid');
+  const id = AB_FIELDS[field];
+  if (id && message) $(id).setAttribute('aria-invalid', 'true');
+  const label = id && document.querySelector(`label[for=${id}]`)?.textContent;
+  $('ab-error').textContent = message ? (label ? `${label}: ${message}` : message) : '';
+}
+function abShowCheck(c) {
+  const parts = c ? [`${c.natom} atoms, ${c.nbf} basis functions (${c.basis})`, ...c.warnings] : [];
+  $('ab-check').textContent = parts.join('. ');
+}
+/** Check the input as it is typed, so mistakes show before Run. */
+function abCheckSoon() {
+  clearTimeout(AB.checkTimer);
+  AB.checkTimer = setTimeout(async () => {
+    const seq = ++AB.checkSeq, input = abInput();
+    if (!input.xyz.trim()) { abError(null); abShowCheck(null); return; }
+    try {
+      const c = await call('POST', 'abinitio/check', { json: input });
+      if (seq === AB.checkSeq) { abError(null); abShowCheck(c); }
+    } catch (e) {
+      if (seq !== AB.checkSeq) return;
+      if (e.kind === 'rejected') { abError(e.message, e.field); abShowCheck(null); } else report(e);
+    }
+  }, 350);
+}
+
+async function openAbinitio() {
+  if (!S) return;
+  const d = $('abinitio');
+  if (d.open) return;
+  const rotational = S.state.mode === 'rotational';
+  $('ab-state').querySelector('[value=excited]').disabled = rotational;
+  if (rotational) $('ab-state').value = 'ground';
+  d.showModal();
+  $(AB.job?.result ? 'ab-result-title' : 'ab-xyz')?.focus();
+  try {
+    if (!AB.options) {
+      AB.options = await call('GET', 'abinitio/options');
+      const basis = $('ab-basis'), keep = basis.value;
+      basis.replaceChildren(...AB.options.basis_sets.map(b => el('option', { value: b }, b)));
+      basis.value = AB.options.basis_sets.includes(keep) ? keep : 'STO-3G';
+    }
+    const j = await call('GET', 'abinitio/job');
+    if (j.running || j.result || j.error) { AB.job = j; abShow(); if (j.running) abFollow(); }
+  } catch (e) { report(e); }
+}
+
+function abProgressText(j) {
+  const parts = [AB_STAGES[j.stage] ?? j.stage];
+  if (j.stage === 'optimize' && j.step) parts.push(`step ${j.step}`);
+  if (j.stage === 'frequencies' && j.total) parts.push(`${j.done} of ${j.total} displaced geometries`);
+  if (j.scf_iteration) parts.push(`SCF iteration ${j.scf_iteration}`);
+  if (j.energy !== null) parts.push(`E = ${fixed(j.energy, 8)} Eh`);
+  return `${j.cancelled ? 'Cancelling' : parts.join(', ')} · ${Math.round(j.seconds)} s`;
+}
+
+/** Bring the dialog in step with AB.job. */
+function abShow() {
+  const j = AB.job, run = !!j?.running, r = j?.result;
+  $('ab-input').disabled = run;
+  $('ab-run').hidden = run; $('ab-cancel').hidden = !run;
+  $('ab-progress').hidden = !run;
+  if (run) {
+    const bar = $('ab-progress').firstElementChild;
+    if (j.stage === 'frequencies' && j.total) bar.value = j.done / j.total; else bar.removeAttribute('value');
+    $('ab-progress').lastElementChild.textContent = abProgressText(j);
+  }
+  for (const id of ['ab-apply', 'ab-copy', 'ab-save']) $(id).hidden = run || !r;
+  $('ab-apply').disabled = !r?.can_apply;
+  $('ab-result').hidden = run || !r;
+  if (!run && r) abResult(r);
+}
+
+async function abFollow() {
+  if (AB.following) return;
+  AB.following = true;
+  let lost = 0;
+  try {
+    while (AB.job?.running) {
+      abShow();
+      await new Promise(done => setTimeout(done, 300));
+      try { AB.job = await call('GET', 'abinitio/job'); lost = 0; }
+      catch (e) { if (e.kind === 'rejected' || ++lost > 20) throw e; }
+    }
+    const j = AB.job, open = $('abinitio').open;
+    abShow();
+    if (j.cancelled) say('Ab initio calculation cancelled.');
+    else if (j.error) { abError(j.error.message, j.error.field); if (!open) notice(`The ab initio calculation stopped: ${j.error.message}`); }
+    else if (j.result) {
+      say(`Ab initio calculation finished in ${Math.round(j.seconds)} s.`);
+      if (open) $('ab-result-title')?.focus();
+    }
+  } catch (e) { report(e); } finally { AB.following = false; }
+}
+
+async function abRun() {
+  abError(null);
+  try {
+    AB.job = await call('POST', 'abinitio/run', { json: abInput() });
+    abShow(); abFollow();
+  } catch (e) { if (e.kind === 'rejected') abError(e.message, e.field); else report(e); }
+}
+
+const abUnit = () => UNIT[S.state.units];
+const abInUnits = cm => cm * PER_WAVENUMBER[S.state.units];
+/** Six significant digits. */
+function sig6(v) {
+  if (v === null || v === undefined || !Number.isFinite(v)) return '–';
+  const a = Math.abs(v);
+  if (!a) return '0';
+  if (a < 1e-3 || a >= 1e7) return minus(v.toExponential(5));
+  return fixed(v, Math.min(12, Math.max(0, 5 - Math.floor(Math.log10(a)))));
+}
+function abTable(caption, head, rows) {
+  return el('div', {}, el('table', {},
+    el('caption', {}, caption),
+    el('thead', {}, el('tr', {}, ...head.map((h, i) => el('th', { scope: 'col', className: i ? 'num' : '' }, h)))),
+    el('tbody', {}, ...rows.map(([name, ...cells]) => el('tr', {}, el('th', { scope: 'row' }, name), ...cells.map(c => el('td', {}, c)))))));
+}
+
+function abResult(r) {
+  const u = abUnit(), MHZ = PER_WAVENUMBER.MHz;
+  const facts = [
+    ['Energy', `${fixed(r.energy, 8)} Eh` + (r.mp2_correlation !== null ? ` (SCF ${fixed(r.scf_energy, 8)}, MP2 correlation ${fixed(r.mp2_correlation, 8)})` : '')],
+    ['Method', `${r.method}/${r.basis}`],
+    ['Point group', r.point_group],
+    ['Rotor', `${r.rotor}${Number.isFinite(r.kappa) ? `, κ = ${fixed(r.kappa, 4)}` : ''}`],
+    ['Geometry', r.optimized ? `optimised in ${r.steps} steps` : 'as given (not optimised)'],
+    ['Inertial defect', `${fixed(r.inertial_defect, 4)} u Å²`],
+  ];
+  if (r.isotopes) facts.push(['Isotopes', r.isotopes]);
+  const rot = ['A', 'B', 'C'].map(k => [k, sig6(r['rotational_cm-1'][k] === null ? null : abInUnits(r['rotational_cm-1'][k])), sig6(r.rotational_MHz[k])]);
+  const tables = [abTable('Rotational constants (equilibrium)', ['', u, 'MHz'], rot)];
+  if (r.dipole) {
+    tables.push(abTable('Dipole moment', ['', 'D'], [...['mu_a', 'mu_b', 'mu_c'].map(k => [`μ${k.slice(3)}`, fixed(r.dipole[k], 4)]), ['|μ|', fixed(r.dipole.total, 4)]]));
+  }
+  const dist = [];
+  if (r.distortion) {
+    for (const red of ['A', 'S']) {
+      dist.push(abTable(`Quartic distortion, ${red} reduction (Iʳ)`, ['', u, 'kHz'],
+        Object.entries(r.distortion[red]).map(([k, mhz]) => [k, sig6(abInUnits(mhz / MHZ)), sig6(mhz * 1e3)])));
+    }
+  }
+  const geometry = abTable(`${r.optimized ? 'Optimised geometry' : 'Geometry'} (Å)`, ['Atom', 'x', 'y', 'z'],
+    r.geometry.map((xyz, i) => [`${i + 1} ${r.symbols[i]}`, ...xyz.map(c => fixed(Math.abs(c) < 5e-9 ? 0 : c, 6))]));
+  const freq = r.frequencies ? abTable(`Harmonic frequencies${r.zpe !== null ? `, zero-point energy ${fixed(r.zpe, 1)} cm⁻¹` : ''}`,
+    ['Mode', 'cm⁻¹', 'IR, km/mol'],
+    r.frequencies.map((f, i) => [String(i + 1), f['cm-1'] < 0 ? `${fixed(-f['cm-1'], 1)}i` : fixed(f['cm-1'], 1), f.ir === null ? '–' : fixed(f.ir, 2)])) : null;
+  $('ab-result').replaceChildren(
+    el('h3', { id: 'ab-result-title', tabIndex: -1 }, 'Results'),
+    ...r.warnings.map(w => el('p', { className: 'warn' }, w)),
+    el('dl', { className: 'facts' }, ...facts.flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, v)])),
+    el('div', { className: 'ab-tables' }, ...tables),
+    ...(dist.length ? [el('div', { className: 'ab-tables' }, ...dist)] : []),
+    el('div', { className: 'ab-tables' }, geometry, ...(freq ? [freq] : [])),
+    el('p', { className: 'hint' }, 'Equilibrium values from a harmonic force field. Measured ground-state constants differ by the vibration–rotation corrections and the error of the method.'));
+}
+
+async function abApply() {
+  const r = AB.job?.result;
+  if (!r) return;
+  const state = $('ab-state').value;
+  const hasABC = ['A', 'B', 'C'].every(k => S.model.constants.some(c => c.name === k));
+  let switchModel = false;
+  if (!hasABC) {
+    const a = await ask('Switch to the asymmetric top?', [`The model ${S.model.title} has no A, B and C. Switch this band to the asymmetric top and put the constants there? The assignments of this band are removed; Undo brings everything back.`],
+      [['Cancel', ''], ['Switch and use', 'yes', true]]);
+    if (a !== 'yes') return;
+    switchModel = true;
+  }
+  try {
+    await settled();
+    await change(() => call('POST', 'abinitio/apply', { json: { state, switch_model: switchModel } }));
+    const band = S.bands.length > 1 ? ` of ${currentBand()?.title ?? 'the band'}` : '';
+    const text = `Constants put into the ${state} state${band}. Undo (Ctrl+Z) reverts them.`;
+    abError(null); $('ab-check').textContent = text; say(text);
+  } catch (e) {
+    if (e.kind === 'rejected' && e.field === 'switch_model') { await refresh(); return abApply(); }
+    if (e.kind === 'rejected') abError(e.message, e.field); else report(e);
+  }
+}
+
+$('abinitio-open').onclick = openAbinitio;
+$('ab-close').onclick = () => $('abinitio').close();
+$('ab-run').onclick = abRun;
+$('ab-cancel').onclick = async () => {
+  try { AB.job = await call('POST', 'abinitio/cancel', { json: {} }); abShow(); } catch (e) { report(e); }
+};
+$('ab-example').onclick = () => { $('ab-xyz').value = AB_WATER; $('ab-units').value = 'angstrom'; abCheckSoon(); $('ab-xyz').focus(); };
+$('ab-load').onclick = () => $('ab-file').click();
+$('ab-file').onchange = async e => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  if (f.size > 100000) { abError('The file is too large for a geometry.', 'xyz'); return; }
+  $('ab-xyz').value = await f.text();
+  abCheckSoon();
+};
+$('ab-xyz').addEventListener('input', abCheckSoon);
+for (const id of ['ab-units', 'ab-charge', 'ab-mult', 'ab-method', 'ab-basis', 'ab-optimize', 'ab-frequencies']) $(id).addEventListener('change', abCheckSoon);
+$('ab-isotopes').addEventListener('change', async () => {
+  if (!AB.job?.result || AB.job.running) { abCheckSoon(); return; }
+  try { AB.job = await call('POST', 'abinitio/isotopes', { json: { isotopes: $('ab-isotopes').value.trim() } }); abError(null); abShow(); }
+  catch (e) { if (e.kind === 'rejected') abError(e.message, e.field); else report(e); }
+});
+$('ab-apply').onclick = abApply;
+$('ab-copy').onclick = async () => {
+  const text = AB.job?.result?.summary;
+  if (!text) return;
+  try { await navigator.clipboard.writeText(text); say('Summary copied.'); } catch { say('Could not copy the summary.'); }
+};
+$('ab-save').onclick = () => {
+  const r = AB.job?.result;
+  if (!r) return;
+  const formula = r.symbols.join('').slice(0, 40), name = `${formula}-${r.method}-${r.basis}`.replace(/[^\w.+-]+/g, '_') + '.json';
+  const a = el('a', { href: URL.createObjectURL(new Blob([JSON.stringify(r.data, null, 1)], { type: 'application/json' })), download: name });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  say(`Downloaded ${name}.`);
+};
+
 // ---- export menu, help, global keys ---------------------------------------------------
 
 /** Range and number of points for an exported spectrum: five points per half width, within reason. */
@@ -1327,6 +2311,8 @@ $('help').onclick = () => {
     ['Click a line', 'List the lines there. Choose one, then click its measured peak'], ['Esc', 'Cancel'],
     ['← →', 'Move (Shift: further)'], ['+ −', 'Zoom'], ['Home', 'Full range'], ['[ ]', 'Previous and next view'],
     ['↑ ↓', 'Go to the next line. When assigning: move the cursor by a pixel (Shift: 10)'], ['Enter', 'Same as a click at the cursor'],
+    ['Right-click, Shift+F10', 'Menu: assign, zoom, move Te, copy, export, hide the simulation'],
+    ['Tabs above the plot', 'Choose the data set. Double-click or F2: rename. Delete: remove'],
     ['↑ ↓ in a value', 'Change it by the chosen step'], ['Ctrl+Z, Ctrl+Y', 'Undo, redo'], ['Ctrl+S', 'Save the project'],
   ];
   ask('Mouse and keyboard', [el('dl', {}, ...items.flatMap(([k, t]) => [el('dt', {}, k), el('dd', {}, t)]))], [['Close', '', true]]);
@@ -1334,12 +2320,14 @@ $('help').onclick = () => {
 
 addEventListener('pointerdown', e => {
   if (!$('near').contains(e.target)) hideNear();
+  if (!$('menu').contains(e.target)) closeMenu(false);
   if (!e.target.closest('.menu')) toggleMenu(false);
 }, true);
 addEventListener('keydown', e => {
-  if ($('dialog').open) return;
+  if ($('dialog').open || $('abinitio').open) return;
   if (e.key === 'Escape') {
     if (plot.cancelDrag()) return;
+    if (!$('menu').hidden) { closeMenu(); return; }
     if (!$('near').hidden) hideNear();
     else if (!$('export-menu').hidden) { toggleMenu(false); $('export').focus(); }
     else if (assigning) stopAssign();

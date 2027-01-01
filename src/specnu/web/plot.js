@@ -42,7 +42,8 @@ export class Plot {
   /**
    * @param canvas the canvas element; its parent decides the size
    * @param on callbacks: range(settled), hover(freq|null, x, y), click(freq, x, y),
-   *           dblclick(), shift(delta), lock(locked)
+   *           dblclick(), shift(delta), lock(locked),
+   *           menu(freq, x, y, assignment id or null, clientX, clientY) on a right click
    */
   constructor(canvas, on) {
     this.canvas = canvas;
@@ -54,7 +55,7 @@ export class Plot {
     this.view = null;
     this.assignments = []; this.selected = null; this.highlight = null;
     this.units = ''; this.colors = {}; this.seriesColor = () => '#888';
-    this.sticks = true; this.overlay = false; this.locked = false;
+    this.sticks = true; this.overlay = false; this.locked = false; this.simulation = true;
     this.hasData = false; this.assigning = false; this.snapPx = 0;
     this.range = { data: [0, 1], sim: [0, 1], stick: 1 };
     this.cursor = null;                   // frequency under the pointer or keyboard cursor
@@ -173,6 +174,18 @@ export class Plot {
     return out.sort((a, b) => a.d - b.d || b.intensity - a.intensity).slice(0, n);
   }
 
+  /** Id of the assignment whose marker is at the point (x, y) of the canvas, or null. */
+  assignmentAt(x, y) {
+    const L = this.L;
+    if (!L || y < L.lane[0] - 12 || y > L.lane[1] + 8) return null;
+    let best = null, near = 6;
+    for (const a of this.assignments) {
+      const d = Math.abs(this.x(a.observed) - x);
+      if (d <= near) { best = a.id; near = d; }
+    }
+    return best;
+  }
+
   /** Highest drawn data column within `tol` of `f`, as [frequency, height], or null. */
   peakNear(f, tol) {
     let best = null;
@@ -195,7 +208,7 @@ export class Plot {
     const stick = this.sticks ? clamp(total * 0.13, 16, 56) : 0;
     const lane = this.assignments.length ? 20 : 8;
     const body = total - stick - lane - 6;
-    if (this.hasData && !this.overlay) {
+    if (this.hasData && !this.overlay && this.simulation) {
       const half = body / 2;
       return { data: [TOP, TOP + half], lane: [TOP + half, TOP + half + lane],
                sim: [TOP + half + lane, TOP + body + lane], stick: [bottom - stick, bottom], split: true };
@@ -252,6 +265,8 @@ export class Plot {
       this.paintValueAxis(L.sim, this.range.sim, 'Simulated');
     } else if (!this.hasData) {
       this.paintValueAxis(L.sim, this.range.sim, 'Simulated');
+    } else if (!this.simulation) {
+      this.paintValueAxis(L.data, this.range.data, 'Measured');
     } else {
       this.rotated('Each scaled to fit', L.sim);
     }
@@ -270,7 +285,7 @@ export class Plot {
             this.seriesColor(d.id), (b - a) * 7 < this.width);
         }
       });
-      clip(L.sim, () => {
+      if (this.simulation) clip(L.sim, () => {
         const [a, b] = this.simColumns(), dx = (v.hi - v.lo) / v.max.length, y = scale(L.sim, this.range.sim);
         this.trace(b - a, i => this.x(v.lo + (a + i + 0.5) * dx + this.shift),
           i => y(v.min[a + i]), i => y(v.max[a + i]), c.sim);
@@ -499,6 +514,12 @@ export class Plot {
       this.cursor = null; this.on.hover?.(null); this.draw();
     });
     el.addEventListener('dblclick', e => { if (inPlot(at(e)[0])) this.on.dblclick?.(); });
+    el.addEventListener('contextmenu', e => {
+      e.preventDefault();
+      if (drag) return;
+      const [x, y] = at(e);
+      this.on.menu?.(this.freq(clamp(x, GUTTER, GUTTER + this.width)), x, y, this.assignmentAt(x, y), e.clientX, e.clientY);
+    });
     el.addEventListener('keydown', e => this.key(e));
     el.addEventListener('blur', () => { this.cursor = null; this.on.hover?.(null); this.draw(); });
   }

@@ -103,6 +103,7 @@ def _dipole(J2, lam1, minus1, K2, lam2, minus2):
 
 
 class LinearSinglet:
+    """Linear molecule, singlet states (model "linear-singlet")."""
     name = "linear-singlet"
     title = "Linear molecule, singlet states"
     qn_names = ("J", "e/f")
@@ -175,6 +176,7 @@ class LinearSinglet:
 
 
 class LinearDoublet:
+    """Linear molecule, doublet states (model "linear-doublet")."""
     name = "linear-doublet"
     title = "Linear molecule, doublet states"
     qn_names = ("N", "e/f", "2J")

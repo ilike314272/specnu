@@ -110,20 +110,42 @@ MOLECULES = {
     "asymmetric-top-s": ({"d1": -2e-8, "d2": -1e-9}, {}),
     "asymmetric-top-quadrupole": ({"chi_aa": -.004, "chi_bb-cc": .001},
                                   {"chi_aa": -.004, "chi_bb-cc": .001}),
+    "spherical-top": ({"Dt": 1e-6}, {"Dt": 1e-6}),
+    "spherical-top-f2": ({"Dt": 1e-6}, {"Bzeta": .1, "Dt": 1e-6}),
+    "asymmetric-top-hyperfine": ({"2I_1": 2, "chi_aa_1": -.004}, {"2I_1": 2, "chi_aa_1": -.004}),
+    "linear-hyperfine": ({"2I_1": 2, "eQq_1": -.004}, {"2I_1": 2, "eQq_1": -.004}),
+    "asymmetric-top-field": ({"muE_a": .01}, {"muE_a": .01}),
+    "linear-field": ({"muE": .01}, {"muE": .01}),
+    "linear-doublet-field": ({"muE": .01}, {"muE": .01}),
+    "linear-raman": ({}, {}),
+    "symmetric-top-raman": ({}, {}),
+    "asymmetric-top-raman": ({}, {}),
+    "linear-polyad": ({}, {}),
+    "symmetric-top-polyad": ({}, {}),
+    "diatomic-morse": ({}, {}),
+    "diatomic-dunham": ({}, {}),
+    "diatomic-spf": ({}, {}),
+    "diatomic-emo": ({}, {}),
+    "diatomic-lj": ({}, {}),
+    "triatomic-pes": ({}, {}),
 }
+
+
+_OWN_DEFAULTS = ("diatomic-", "triatomic-")
 
 
 def _constants(name):
     m = get_model(name)
     out = []
     for excited, special in zip((False, True), MOLECULES[name]):
-        values = {} if name.startswith("linear") else dict(_ROTOR)
+        own = name.startswith(_OWN_DEFAULTS)     # models from a potential keep their defaults
+        values = {} if own or name.startswith("linear") else dict(_ROTOR)
         if excited and values:
             values["A"] *= 1.02
         values.update(special)
         c = [k.excited if excited and k.excited is not None else k.default for k in m.constants]
         for i, k in enumerate(m.constants):
-            c[i] = values.get(k.name, c[i] if k.kind != "energy" else 0.0)
+            c[i] = values.get(k.name, c[i] if own or k.kind != "energy" else 0.0)
         out.append(np.array(c, float))
     return m, *out
 

@@ -1375,6 +1375,8 @@ def encode_simulation(result):
     for name in ("lower",) if shared else ("lower", "upper"):
         f = _fields(r[name], Levels)
         vectors = f.pop("vectors")
+        if f["rotation"] is None:           # optional: only M-resolved levels have it
+            del f["rotation"]
         blocks[name] = len(vectors)
         arrays |= {f"{name}.{k}": v for k, v in f.items()}
         arrays |= {f"{name}.vectors.{i}": v for i, v in enumerate(vectors)}
@@ -1390,10 +1392,11 @@ def decode_simulation(arrays, meta):
             raise ValueError("bad number of blocks")
         s = Levels(vectors=tuple([arrays[f"{name}.vectors.{i}"] for i in range(n)]),
                    **{f.name: arrays[f"{name}.{f.name}"] for f in dataclasses.fields(Levels)
-                      if f.name != "vectors"})
+                      if f.name != "vectors" and f"{name}.{f.name}" in arrays})
         o, size = s.offset, len(s.energy)
         if not (o.shape == (n + 1,) and o.dtype.kind == "i" and o[0] == 0 and o[-1] == size
                 and len(s.J) == len(s.qn) == size
+                and (s.rotation is None or s.rotation.shape == (size,))
                 and all(v.ndim == 2 and v.shape[1] == d
                         for v, d in zip(s.vectors, np.diff(o).tolist()))):
             raise ValueError(f"the {name} levels do not fit together")

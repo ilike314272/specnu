@@ -19,4 +19,6 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 specnu = ["web/*", "native/*.cpp", "native/*.h", "native/*.asm", "native/*.dll",
-          "docs/*.md", "docs/*.css", "docs/*.js", "docs/pictures/*"]
+          "docs/*.md", "docs/*.css", "docs/*.js", "docs/pictures/*",
+          "abinitio/data/*.json", "abinitio/data/basis/*.json", "abinitio/native/*.cpp", "abinitio/native/*.dll",
+          "rovib/native/*.cpp", "rovib/native/*.dll"]

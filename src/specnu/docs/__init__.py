@@ -4,8 +4,8 @@
 
 The pages are the Markdown files in this folder; they read the same on GitHub. They are turned into
 HTML when asked for, so an edited page shows on the next reload. The running app serves the same
-site under /docs/. Only the files of :data:`PAGES`, the pictures folder and the two site files are
-served, never an arbitrary path.
+site under /docs/. The menu is :data:`SECTIONS`: pages grouped under headings. Only the files of
+:data:`PAGES`, the pictures folder and the two site files are served, never an arbitrary path.
 """
 from __future__ import annotations
 
@@ -18,16 +18,24 @@ from .markdown import Renderer
 
 HERE = Path(__file__).parent
 PICTURES = HERE / "pictures"
-#: file stem -> title in the menu, in menu order
-PAGES = {
-    "index": "Home",
-    "guide": "User guide",
-    "models": "Models",
-    "how-it-works": "How specnu works",
-    "python": "Python",
-    "developer": "Developer guide",
-    "benchmarks": "Benchmarks",
+#: The menu: section heading -> [(file stem, title)], in reading order. A page's URL is its file
+#: stem, so renaming a file breaks links from outside; change the title instead.
+SECTIONS = {
+    "Start": [("index", "Home"), ("getting-started", "Getting started")],
+    "Using the app": [("guide", "User guide"), ("fitting", "Fitting and statistics")],
+    "Models": [("models", "Models overview"), ("spherical-tops", "Spherical tops"),
+               ("molecule-types", "Hyperfine, fields, Raman, polyads"),
+               ("rovibrational", "Rovibrational calculations")],
+    "Calculations": [("abinitio", "Ab initio calculations")],
+    "Reference": [("python", "Python interface"), ("how-it-works", "How specnu works")],
+    "Developers": [("developer", "Developer guide"), ("benchmarks", "Benchmarks")],
 }
+#: file stem -> title, in menu order
+PAGES = {stem: title for pages in SECTIONS.values() for stem, title in pages}
+#: Shown at the bottom of every page.
+FOOTER = ("specnu runs on your own computer; nothing you open here leaves it. Its compiled code is "
+          "optimized for Intel Alder Lake CPUs (12th-generation Core); without it, specnu runs on any "
+          "computer with Python and numpy.")
 TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
          ".js": "text/javascript; charset=utf-8", ".json": "application/json",
          ".png": "image/png", ".svg": "image/svg+xml"}
@@ -65,14 +73,18 @@ def page(stem: str) -> str:
     """The whole HTML document of one page."""
     body, headings = _render(stem)
     menu = []
-    for s, title in PAGES.items():
-        here = ' aria-current="page"' if s == stem else ""
-        menu.append(f'<li><a href="{s}.html"{here}>{escape(title)}</a>')
-        if s == stem:
-            subs = [f'<li><a href="#{a}">{escape(t)}</a></li>' for level, a, t in headings if level == 2]
-            if subs:
-                menu.append('<ul class="sections">' + "".join(subs) + "</ul>")
-        menu.append("</li>")
+    for heading, pages in SECTIONS.items():
+        items = []
+        for s, title in pages:
+            here = ' aria-current="page"' if s == stem else ""
+            items.append(f'<li><a href="{s}.html"{here}>{escape(title)}</a>')
+            if s == stem:
+                subs = [f'<li><a href="#{a}">{escape(t)}</a></li>' for level, a, t in headings if level == 2]
+                if subs:
+                    items.append('<ul class="sections">' + "".join(subs) + "</ul>")
+            items.append("</li>")
+        menu.append(f'<li class="group"><span class="group-title">{escape(heading)}</span>'
+                    f'<ul>{"".join(items)}</ul></li>')
     names = list(PAGES)
     at = names.index(stem)
     prev = (f'<a class="prev" href="{names[at - 1]}.html">← {escape(PAGES[names[at - 1]])}</a>'
@@ -106,8 +118,7 @@ def page(stem: str) -> str:
 {body}
 </article>
 <nav class="pager" aria-label="Previous and next page">{prev}{nxt}</nav>
-<footer>specnu is optimized for Intel Alder Lake CPUs (12th-generation Core). It runs on your own
-computer; nothing you open here leaves it.</footer>
+<footer>{escape(FOOTER)}</footer>
 </main>
 </div>
 </body>
@@ -162,4 +173,4 @@ def serve(port: int = 0, host: str = "127.0.0.1", open_browser: bool = True) -> 
     return run(port, host, open_browser)
 
 
-__all__ = ["PAGES", "page", "respond", "search_index", "serve"]
+__all__ = ["FOOTER", "PAGES", "SECTIONS", "page", "respond", "search_index", "serve"]

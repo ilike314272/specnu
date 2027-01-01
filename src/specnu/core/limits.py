@@ -22,7 +22,7 @@ def _growth(model, fixed):
     for k, v in fixed:
         c[k] = v
     levels = model.levels(c, _PROBE)
-    top = np.array([levels.J[min(a, len(levels) - 1)] for a in levels.offset[:-1]])
+    top = np.array([levels.rotational_J[min(a, len(levels) - 1)] for a in levels.offset[:-1]])
     size = np.array([v.nbytes for v in levels.vectors], float)
     J = np.arange(_PROBE // 2, _PROBE + 1)
     return np.polyfit(J, [size[top <= j + 0.5].sum() for j in J], 3)

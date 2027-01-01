@@ -34,7 +34,8 @@ import numpy as np
 from . import cache, tables
 from .core.profile import hwhm
 from .models import get_model, list_models
-from .session import BAND_NUMBERS, PARAMETERS, InputError, Session, SimulationError
+from .core.units import PER_WAVENUMBER
+from .session import BAND_NUMBERS, PARAMETERS, STATES, InputError, Session, SimulationError
 
 WEB = Path(__file__).with_name("web")
 CONTENT_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
@@ -110,7 +111,6 @@ def snapshot(session: Session) -> Session:
         session.simulate()
         snap = copy.copy(session)
         snap._lock = threading.RLock()
-        snap.datasets = list(session.datasets)
         return snap
 
 
@@ -169,10 +169,7 @@ def state_document(session: Session) -> dict:
             "models": [{"name": k, "title": get_model(k).title} for k in list_models()],
             "param_limits": {k: [v[1], v[2]] for k, v in (PARAMETERS | BAND_NUMBERS).items()},
             "bands": bands,
-            "datasets": [{"id": d.id, "name": d.name, "n": len(d.x),
-                          "x_min": float(d.x[0]) if len(d.x) else None,
-                          "x_max": float(d.x[-1]) if len(d.x) else None,
-                          "skipped": d.skipped} for d in session.datasets],
+            "datasets": session.data_list(),
             "assignments": assignments,
             "stats": {"n_lines": n,
                       "freq_min": float(lines.freq[0]) if n else None,
@@ -225,10 +222,13 @@ def _labels(session, lines, at) -> list[str]:
 
 
 def view_document(session: Session, lo: float, hi: float, bins: int) -> dict:
+    """The simulation of a range, reduced to `bins` columns, with the current data set. Both show
+    only the bands that this data set is compared with."""
     s = snapshot(session)
+    only, now = s.compared_bands(), s.current_data
     with _numeric():
-        low, high = s.trace(lo, hi, bins)
-    r = s.spectrum()
+        low, high = s.trace(lo, hi, bins, only)
+    r = s.spectrum(only)
     a, b = np.searchsorted(r.freq, lo), np.searchsorted(r.freq, hi, "right")
     strength = r.intensity[a:b]
     if len(strength) > MAX_LABELS:
@@ -238,6 +238,8 @@ def view_document(session: Session, lo: float, hi: float, bins: int) -> dict:
     top = a + top[np.argsort(-strength[top], kind="stable")]        # strongest first
     data = []
     for d in s.datasets:
+        if d.id != now:
+            continue
         x, ymin, ymax = _with_neighbours(d, lo, hi, bins)
         data.append({"id": d.id, "x": x, "min": ymin, "max": ymax})
     return {"revision": s.revision, "lo": lo, "hi": hi, "bins": bins,
@@ -278,9 +280,13 @@ def export(session: Session, kind: str, query: dict) -> Reply:
     if kind == "project":
         body = json.dumps(session.to_dict(), allow_nan=False).encode()
         return Reply(body, filename=f"{title}.specnu.json")
-    if kind not in ("spectrum", "lines", "assignments"):
+    if kind not in ("spectrum", "lines", "assignments", "data", *CATALOGUES):
         raise HttpError(404, "There is no such export.", "kind")
     s = snapshot(session)
+    if kind == "data":
+        return _export_data(s, query)
+    if kind in CATALOGUES:
+        return _export_catalogue(s, kind, title)
     units, bands = s.state["units"], s.band_list()
     names = list(dict.fromkeys(n for b in bands for n in get_model(b["model"]).qn_names))
     qn = [f"{side}_{n}" for side in ("upper", "lower") for n in names]
@@ -320,10 +326,128 @@ def export(session: Session, kind: str, query: dict) -> Reply:
         for b in bands:
             s.select_band(b["id"])
             rows += [[*own(b, a["upper"], a["lower"]), a["observed"], a["calc"], a["residual"], a["weight"],
+                      "" if a.get("uncertainty") is None else a["uncertainty"], int(bool(a.get("blend"))),
                       int(a["active"]), *([b["title"]] if several else [])] for a in s.assignments()]
         body = _csv([*qn, f"observed_{units}", f"calculated_{units}", f"residual_{units}",
-                     "weight", "active", *(["band"] if several else [])], rows)
+                     "weight", f"uncertainty_{units}", "blend", "active",
+                     *(["band"] if several else [])], rows)
     return Reply(body, "text/csv; charset=utf-8", f"{title}-{kind}.csv")
+
+
+#: Line list and assignment exports in exchange formats: kind -> file ending.
+CATALOGUES = {"cat": ".cat", "hitran": "-hitran.par", "exomol-states": ".states",
+              "exomol-trans": ".trans", "lin": ".lin", "predicted": "-predicted.csv"}
+
+
+#: The largest uncertainty, in MHz, that the 8-column field of a .cat line holds.
+CAT_MAX_UNCERTAINTY = 999.9999
+
+
+def _cat_uncertainties(s) -> dict:
+    """{(band id, upper qn, lower qn): predicted uncertainty in session units} for the lines of the
+    current band, from the covariance of the latest line fit; empty if there is no usable fit."""
+    try:
+        with _numeric():
+            r, sigma = s.predicted_errors()
+    except (InputError, SimulationError):
+        return {}
+    band = s.state["band"]["id"]
+    up, lo = r.upper.qn[r.lines.upper].tolist(), r.lower.qn[r.lines.lower].tolist()
+    return {(band, tuple(u), tuple(v)): float(e) for u, v, e in zip(up, lo, sigma) if np.isfinite(e)}
+
+
+def _export_catalogue(s, kind, title) -> Reply:
+    """The simulated lines as an SPCAT catalogue (with the predicted uncertainties of the latest
+    line fit, in MHz, for the lines of the current band), HITRAN records or ExoMol files; the assignments as
+    an SPFIT .lin file; or the lines of the current band with predicted uncertainties."""
+    from . import linelists
+    units = s.state["units"]
+    name = f"{title}{CATALOGUES[kind]}"
+    if kind == "lin":
+        name = f"{title}-{units}.lin"
+        default = s.state["fit_options"]["default_uncertainty"]
+        records = []
+        for b in s.band_list():
+            s.select_band(b["id"])
+            active = [a for a in s.state["assignments"] if a["active"]]
+            # SPFIT reads consecutive lines with the same position as a blend: keep them together
+            chosen, done = [], set()
+            for a in active:
+                k = (a.get("data"), a["observed"])
+                if not a.get("blend"):
+                    chosen.append(a)
+                elif k not in done:
+                    done.add(k)
+                    chosen += [x for x in active if x.get("blend") and (x.get("data"), x["observed"]) == k]
+            records += [{"upper": a["upper"], "lower": a["lower"], "frequency": a["observed"],
+                         "uncertainty": a.get("uncertainty") or default or 0.0, "weight": 1.0}
+                        for a in chosen]
+        if not records:
+            raise InputError("There are no active assignments to export.", "kind")
+        text = linelists.write_lin(records)
+        return Reply(text.encode(), "text/plain; charset=utf-8", name)
+    if kind == "predicted":
+        with _numeric():
+            r, sigma = s.predicted_errors()
+        f = get_model(s.state["model"]).format_qn
+        rows = ([float(x), float(e), float(y), f(r.upper.qn[u]), f(r.lower.qn[v])]
+                for x, e, y, u, v in zip(r.lines.freq, sigma, r.lines.intensity, r.lines.upper, r.lines.lower))
+        return Reply(_csv([f"frequency_{units}", f"uncertainty_{units}", "intensity_cm_per_molecule",
+                           "upper", "lower"], rows), "text/csv; charset=utf-8", name)
+    with _numeric():
+        lines = s.line_records()
+    if not lines:
+        raise InputError("There are no lines to export.", "kind")
+    per_cm = PER_WAVENUMBER[units]
+    if kind == "cat":
+        mhz = PER_WAVENUMBER["MHz"] / per_cm
+        if max(x["freq"] for x in lines) * mhz >= 1e8:
+            raise InputError("The catalogue format holds positions below 100,000,000 MHz "
+                             "(about 3336 cm⁻¹). Use HITRAN or ExoMol for these lines.", "kind")
+        sigma = _cat_uncertainties(s)
+        text = linelists.write_cat(
+            {"frequency": x["freq"] * mhz,
+             "uncertainty": min(sigma.get((x["band"], tuple(x["upper"]), tuple(x["lower"])), 0.0) * mhz,
+                                CAT_MAX_UNCERTAINTY),
+             "log_intensity": linelists.cat_log_intensity(x["intensity"]), "dof": 3,
+             "elower": x["elower"], "gup": round(x["g_upper"]), "tag": 0,
+             "upper": x["upper"], "lower": x["lower"]} for x in lines if x["intensity"] > 0)
+    elif kind == "hitran":
+        text = linelists.write_hitran(
+            {"molecule": 0, "isotopologue": 1, "wavenumber": x["freq"] / per_cm,
+             "intensity": x["intensity"], "einstein_a": x["einstein_a"], "elower": x["elower"],
+             "local_upper": x["upper_label"][:15], "local_lower": x["lower_label"][:15],
+             "g_upper": x["g_upper"], "g_lower": x["g_lower"]} for x in lines)
+    else:
+        ids, states = {}, []
+        for x in lines:
+            for side in ("lower", "upper"):
+                k = x[f"{side}_key"]
+                if k not in ids:
+                    ids[k] = len(ids) + 1
+                    j = x[f"J_{side}"]
+                    states.append({"id": ids[k], "energy": x[f"e{side}"], "g": round(x[f"g_{side}"]),
+                                   "J": int(j) if float(j).is_integer() else j, "labels": [str(q) for q in x[side]]})
+        if kind == "exomol-states":
+            text = linelists.write_exomol_states(sorted(states, key=lambda q: q["id"]))
+        else:
+            text = linelists.write_exomol_trans(
+                {"upper": ids[x["upper_key"]], "lower": ids[x["lower_key"]],
+                 "einstein_a": x["einstein_a"], "wavenumber": x["freq"] / per_cm} for x in lines)
+    return Reply(text.encode(), "text/plain; charset=utf-8", name)
+
+
+def _export_data(s, query) -> Reply:
+    """A measured spectrum as the plot shows it (with shift, scale and offset), in a range."""
+    want = query.get("id") or s.current_data
+    d = next((d for d in s.datasets if d.id == want), None)
+    if d is None:
+        raise InputError("That data set is no longer loaded.", "data")
+    lo, hi = _range(query, float(d.x[0]) - 1, float(d.x[-1]) + 1)
+    a, b = np.searchsorted(d.x, lo), np.searchsorted(d.x, hi, "right")
+    text = "".join(map("%.15g\t%.9g\n".__mod__, zip(d.x[a:b].tolist(), d.y[a:b].tolist())))
+    stem = re.sub(r"\.(txt|dat|csv|tsv|asc|xy)$", "", d.name, flags=re.I) or "data"
+    return Reply(text.encode(), "text/plain; charset=utf-8", f"{stem}-{s.state['units']}.txt")
 
 
 # ---- API -----------------------------------------------------------------------------------
@@ -435,13 +559,72 @@ def _view(q):
                          _integer(q.query, "bins", 1500, 2, MAX_BINS))
 
 
-def _add_data(q):
+def _file_name(q):
     # The browser sends only a name and the content. Keep the last part of anything path-like.
     name = re.split(r"[/\\]", q.query.get("name", ""))[-1]
-    name = re.sub(r"[\x00-\x1f\x7f]", "", name)[:200].strip()
+    return re.sub(r"[\x00-\x1f\x7f]", "", name)[:200].strip() or "data"
+
+
+def _preview_data(q):
+    """Read a file without adding it: what it contains, and the likely unit of its x. The numbers
+    are kept, so that `POST data?preview=key` can add them without sending the file again."""
+    from . import data
     if not q.body:
         raise InputError("The file is empty.", "data")
-    q.session.load_data(q.body, name=name or "data", x_unit=q.query.get("x_unit") or "native")
+    raw = data.read(q.body, name=_file_name(q))
+    x = raw[0]
+    s = q.session
+    with s._lock:
+        units, electronic = s.state["units"], s.state["mode"] == "electronic"
+        try:
+            with _numeric():
+                lines = s.spectrum()
+            near = (float(lines.freq[0]), float(lines.freq[-1])) if len(lines) else None
+        except SimulationError:
+            near = None
+    lo, hi = float(x.min()), float(x.max())
+    key = secrets.token_hex(8)
+    q.server.preview = (key, raw)
+    return {"key": key, "name": raw[3], "n": len(x), "x_min": lo, "x_max": hi, "skipped": raw[2],
+            "guess": data.guess_x_unit(lo, hi, units, electronic=electronic, near=near)}
+
+
+def _add_data(q):
+    from . import data
+    x_unit = q.query.get("x_unit") or "native"
+    key = q.query.get("preview")
+    if key is not None:
+        kept = q.server.preview
+        if kept is None or not hmac.compare_digest(kept[0], key):
+            raise InputError("The file is no longer at hand. Import it again.", "data")
+        units = q.session.state["units"]
+        d = data.make(kept[1], x_unit=x_unit, units=units)
+        q.server.preview = None
+        q.session.add_dataset(d, units if x_unit == "native" else x_unit)
+        return _state(q)
+    if not q.body:
+        raise InputError("The file is empty.", "data")
+    q.session.load_data(q.body, name=_file_name(q), x_unit=x_unit)
+    return _state(q)
+
+
+def _edit_data(q):
+    """Select a data set, rename it or change its settings."""
+    d = _parse(q.body) if q.body else {}
+    if not isinstance(d, dict):
+        raise InputError("Expected an object.")
+    d = dict(d)
+    merge, select = d.pop("merge", None), d.pop("select", None)
+    if not (merge is None or isinstance(merge, str) and len(merge) <= 40):
+        raise InputError("Expected a short text.", "merge")
+    if not isinstance(select, (bool, type(None))):
+        raise InputError("Expected true or false.", "select")
+    if d:
+        q.session.edit_data(q.arg, d, merge=merge)
+    if select:
+        q.session.select_data(q.arg)
+    elif not d and q.arg not in {e["id"] for e in q.session.data_list()}:
+        raise InputError("That data set is no longer loaded.", "data")
     return _state(q)
 
 
@@ -454,7 +637,8 @@ def _near(q):
     freq, tol = _float(q.query.get("freq"), "freq"), _float(q.query.get("tol"), "tol")
     if tol < 0:
         raise InputError("The tolerance must not be negative.", "tol")
-    return {"lines": snapshot(q.session).near(freq, tol)}
+    s = snapshot(q.session)
+    return {"lines": s.near(freq, tol, bands=s.compared_bands())}
 
 
 def _assign(q):
@@ -474,9 +658,12 @@ def _assign(q):
 
 
 def _edit_assignment(q):
-    d = _object(q.body, "active", "weight", "observed")
-    if not isinstance(d.get("active"), (bool, type(None))):
-        raise InputError("Expected true or false.", "active")
+    d = _object(q.body, "active", "weight", "observed", "uncertainty", "blend")
+    for k in ("active", "blend"):
+        if not isinstance(d.get(k), (bool, type(None))):
+            raise InputError("Expected true or false.", k)
+    if "uncertainty" in d and d["uncertainty"] is not None:
+        d["uncertainty"] = _float(d["uncertainty"], "uncertainty")
     with _malformed():
         q.session.update_assignment(q.arg, **d)
     return _state(q)
@@ -499,7 +686,77 @@ def _fit(q):
             result = q.session.fit(cancel=q.server.closing)
     finally:
         q.server.fitting.release()
-    return {"fit": result.to_dict(), "summary": result.summary()}
+    return _fit_document(q.session, result)
+
+
+def _fit_document(session, result) -> dict:
+    """A line fit for the page: the result with its statistics, the summary, and names of the
+    assigned lines (the ids of other bands are "band id/assignment id")."""
+    labels = {}
+    with session._lock:
+        now = session.state["band"]["id"]
+        for b in session.bands():
+            f = b.model.format_qn
+            for a in b.assignments:
+                k = a["id"] if b.id == now else f"{b.id}/{a['id']}"
+                labels[k] = {"label": f"{f(a['upper'])} <- {f(a['lower'])}" + ("" if b.id == now else f", {b.name}"),
+                             "J": a["upper"][b.model.qn_names.index("J")] if "J" in b.model.qn_names else a["upper"][0]}
+    out = {"fit": result.to_dict(), "summary": result.summary(), "labels": labels}
+    if getattr(result, "rejected", None) is not None:
+        out["rejected"] = [i if isinstance(i, str) else "/".join(i) for i in result.rejected]
+    return out
+
+
+def _tool(q, work):
+    """Run a tool built on the line fit, one at a time like the fit itself."""
+    if not q.server.fitting.acquire(blocking=False):
+        raise HttpError(409, "A fit is already running.", "fit")
+    try:
+        with _numeric():
+            return work()
+    finally:
+        q.server.fitting.release()
+
+
+def _reject_outliers(q):
+    d = _object(q.body, "threshold")
+    threshold = None if d.get("threshold") is None else _float(d["threshold"], "threshold")
+    result = _tool(q, lambda: q.session.reject_outliers(threshold=threshold, cancel=q.server.closing))
+    return _fit_document(q.session, result)
+
+
+def _round(q):
+    _object(q.body)
+    return _tool(q, lambda: q.session.round_constants(cancel=q.server.closing))
+
+
+def _apply_values(q):
+    d = _object(q.body, "values")
+    with _malformed(field="values"):
+        q.session.apply_values(d.get("values"))
+    return _state(q)
+
+
+def _parameter_tests(q):
+    _object(q.body)
+    return _tool(q, lambda: q.session.parameter_tests(cancel=q.server.closing))
+
+
+def _derivatives(q):
+    _object(q.body)
+    return {"derivatives": _tool(q, q.session.check_derivatives)}
+
+
+def _import_lin(q):
+    """Assignments from an SPFIT .lin file, in the unit of the query (default: the session's)."""
+    unit = q.query.get("unit") or None
+    try:
+        text = q.body.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise InputError("The file is not text.", "file") from None
+    with _numeric():
+        report = q.session.import_lin(text, unit=unit)
+    return _state(q) | {"imported": report}
 
 
 class Job:
@@ -664,6 +921,325 @@ def _clear_cache(q):
     return _cache_info()
 
 
+# ---- ab initio -----------------------------------------------------------------------------
+
+#: The methods offered by the page: name for specnu.abinitio.run -> label
+AB_METHODS = {"hf": "HF", "mp2": "MP2", "lda": "LDA", "blyp": "BLYP", "b3lyp": "B3LYP"}
+AB_MAX_XYZ = 100_000            # characters of xyz text
+AB_MAX_ATOMS = 100
+_ISOTOPE = re.compile(r"^\s*(\d+)\s*[=:]\s*([A-Za-z]{1,2}\d*|\d+(?:\.\d*)?)\s*$")
+
+
+def _abinitio_options(q):
+    from .abinitio import available_basis_sets
+    from .abinitio.engine import MAX_MEMORY, use_native
+    return {"methods": [{"name": k, "title": v} for k, v in AB_METHODS.items()],
+            "basis_sets": available_basis_sets(), "memory_gb": MAX_MEMORY / 1e9,
+            "native": use_native(), "max_atoms": AB_MAX_ATOMS}
+
+
+def _isotopes(text, mol) -> dict:
+    """'2=D, 3=18, 1=15.9949' (atoms from 1) -> {atom index from 0: mass number or mass in u}."""
+    from .abinitio.elements import SYMBOLS, atomic_number
+    out = {}
+    for item in filter(None, (t.strip() for t in re.split(r"[,;\n]+", text))):
+        m = _ISOTOPE.match(item)
+        if not m:
+            raise InputError(f"Cannot read '{item[:40]}'. Write atom = isotope, for example "
+                             "2=D or 1=18 (atoms are numbered from 1).", "isotopes")
+        i, v = int(m[1]) - 1, m[2]
+        if not 0 <= i < mol.natom:
+            raise InputError(f"There is no atom {i + 1}; the molecule has {mol.natom} atoms.",
+                             "isotopes")
+        z = int(mol.numbers[i])
+        if v[0].isalpha():                          # D, T, or a symbol with a mass number
+            letters, digits = re.fullmatch(r"([A-Za-z]+)(\d*)", v).groups()
+            try:
+                same = atomic_number(letters) == z
+            except ValueError:
+                same = False
+            if not same:
+                raise InputError(f"Atom {i + 1} is {SYMBOLS[z]}, not {v}.", "isotopes")
+            number = {"D": 2, "T": 3}.get(letters.upper())
+            if number is None and not digits:
+                raise InputError(f"Give a mass number, for example {i + 1}={SYMBOLS[z]}"
+                                 f"{int(round(mol.masses[i])) + 1}.", "isotopes")
+            out[i] = number or int(digits)
+        else:
+            out[i] = float(v) if "." in v else int(v)
+            if not 0 < out[i] < 1000:
+                raise InputError("Give a mass number or a mass in u.", "isotopes")
+    try:
+        mol.isotopologue(out)
+    except ValueError as e:
+        raise InputError(str(e), "isotopes") from None
+    return out
+
+
+def _abinitio_request(d) -> dict:
+    """Check everything the page sent before the calculation starts."""
+    from .abinitio import Molecule
+    from .abinitio.api import _parse_method
+    from .abinitio.basis import build
+    from .abinitio.engine import MAX_MEMORY
+    from .abinitio.spectroscopy import rotational_constants
+    xyz = d.get("xyz")
+    if not isinstance(xyz, str) or not xyz.strip():
+        raise InputError("Paste or load a geometry in xyz format.", "xyz")
+    if len(xyz) > AB_MAX_XYZ:
+        raise InputError("The geometry is too long.", "xyz")
+    units = d.get("units", "angstrom")
+    if units not in ("angstrom", "bohr"):
+        raise InputError("Units must be angstrom or bohr.", "units")
+    charge = _integer(d, "charge", 0, -20, 20)
+    mult = None if d.get("multiplicity") in (None, "") else _integer(d, "multiplicity", 1, 1, 20)
+    method = d.get("method", "hf")
+    if method not in AB_METHODS:
+        raise InputError("Choose HF, MP2, LDA, BLYP or B3LYP.", "method")
+    basis = d.get("basis", "STO-3G")
+    if not isinstance(basis, str) or len(basis) > 40:
+        raise InputError("Choose a basis set.", "basis")
+    flags = {}
+    for k in ("optimize", "frequencies"):
+        if not isinstance(d.get(k, False), bool):
+            raise InputError("Expected true or false.", k)
+        flags[k] = d.get(k, False)
+    state = d.get("state", "ground")
+    if state not in STATES:
+        raise InputError("The state must be ground or excited.", "state")
+    iso = d.get("isotopes") or ""
+    if not isinstance(iso, str) or len(iso) > 500:
+        raise InputError("Expected a short text such as 2=D.", "isotopes")
+    try:
+        mol = Molecule.from_xyz(xyz if "\n" in xyz else xyz + "\n", units=units, charge=charge,
+                                multiplicity=mult)
+    except ValueError as e:
+        m = str(e)
+        raise InputError(m, "multiplicity" if m.startswith("Multiplicity")
+                         else "charge" if m.startswith("The charge") else "xyz") from None
+    if mol.natom > AB_MAX_ATOMS:
+        raise InputError(f"At most {AB_MAX_ATOMS} atoms.", "xyz")
+    if mol.natom == 1:
+        raise InputError("A single atom has no rotational spectrum. Give a molecule.", "xyz")
+    try:
+        b = build(mol, basis)
+    except ValueError as e:
+        raise InputError(str(e), "basis") from None
+    need = b.ncart ** 4 * 8
+    if need > MAX_MEMORY:
+        raise InputError(f"Too many basis functions for the memory: {b.ncart} functions need "
+                         f"{need / 1e9:.1f} GB for the two-electron integrals (the limit is "
+                         f"{MAX_MEMORY / 1e9:.0f} GB). Choose a smaller basis set, or raise "
+                         "SPECNU_ABINITIO_MEMORY_GB before starting specnu.", "basis")
+    try:
+        _parse_method(method, mol, None)
+    except ValueError as e:
+        raise InputError(str(e), "method") from None
+    isotopes = _isotopes(iso, mol)
+    warnings = []
+    if rotational_constants(mol)["type"] == "linear":
+        warnings.append("The molecule is linear. Its constants cannot be used in the "
+                        "asymmetric-top model; use B and D in a linear-molecule model.")
+    if flags["frequencies"] and not flags["optimize"]:
+        warnings.append("Frequencies without optimisation are only meaningful at a minimum.")
+    return {"molecule": mol, "method": method, "basis": b.name, "nbf": b.nbf, "state": state,
+            "isotopes": isotopes, "isotopes_text": iso.strip(), "warnings": warnings, **flags}
+
+
+def _abinitio_document(res, isotopes: dict, text: str) -> dict:
+    """What the page shows of a Result, for the parent or the isotopologue `isotopes`."""
+    from .abinitio.constants import BOHR_ANGSTROM
+    from .abinitio.vibrations import analyze
+    s = res.spectroscopy(isotopes or None)
+    mol = res.molecule
+    masses = np.asarray(s["masses"])
+    tiny = lambda v: 0.0 if abs(v) < 1e-6 else float(v)     # components zero by symmetry
+    doc = {"method": AB_METHODS.get(res.method, res.method.upper()), "basis": res.basis,
+           "energy": res.energy, "scf_energy": res.scf.energy,
+           "mp2_correlation": res.mp2["correlation"] if res.mp2 else None,
+           "point_group": res.point_group, "rotor": s["type"], "kappa": s["kappa"],
+           "symbols": mol.symbols, "masses": masses.tolist(), "isotopes": text,
+           "geometry": (mol.coords * BOHR_ANGSTROM).tolist(),
+           "optimized": res.optimization is not None,
+           "steps": res.optimization.steps if res.optimization is not None else None,
+           "rotational_MHz": s["rotational_MHz"], "rotational_cm-1": s["rotational_cm-1"],
+           "inertial_defect": s["inertial_defect_uA2"],
+           "dipole": {k: tiny(v) for k, v in s["dipole_D"].items()} if "dipole_D" in s else None,
+           "distortion": None, "frequencies": None, "zpe": None,
+           "seconds": res.timings.get("total")}
+    warnings = list(res.notes)
+    if "A_reduced_MHz" in s:
+        doc["distortion"] = {"A": s["A_reduced_MHz"], "S": s["S_reduced_MHz"]}
+        if s.get("note"):
+            warnings.append(s["note"])
+    if res.vibrations is not None:
+        v = res.vibrations if not isotopes else analyze(mol, res.vibrations.hessian,
+                                                        res.dipole_derivatives, masses)
+        ir = v.intensities
+        doc["frequencies"] = [{"cm-1": float(f), "ir": None if ir is None else float(ir[i])}
+                              for i, f in enumerate(v.frequencies)]
+        doc["zpe"] = v.zpe()
+    linear = s["type"] == "linear"
+    if linear:
+        warnings.append("The molecule is linear. Its constants cannot be used in the "
+                        "asymmetric-top model; use B and D in a linear-molecule model.")
+    doc["warnings"] = warnings
+    doc["can_apply"] = not linear
+    summary = res.summary()
+    if isotopes:
+        r = s["rotational_MHz"]
+        summary += f"\nIsotopologue {text}: masses " + " ".join(f"{m:.6f}" for m in masses)
+        summary += "\n  Rotational constants (MHz): " + "  ".join(f"{k} {v:.4f}" for k, v in r.items())
+        if doc["dipole"]:
+            summary += "\n  Dipole components (D): " + "  ".join(
+                f"{k} {doc['dipole'][k]:.4f}" for k in ("mu_a", "mu_b", "mu_c"))
+        for red in ("A", "S") if doc["distortion"] else ():
+            summary += f"\n  Quartic distortion, Watson {red} (I^r), kHz: " + "  ".join(
+                f"{k} {v * 1e3:.5g}" for k, v in doc["distortion"][red].items())
+    doc["summary"] = summary
+    data = res.to_dict()
+    if isotopes:
+        iso = {k: (v.tolist() if isinstance(v, np.ndarray) else v) for k, v in s.items()}
+        data["isotopologue"] = {"isotopes": text, "spectroscopy": iso}
+    doc["data"] = data
+    return doc
+
+
+class AbInitioJob:
+    """One ab initio calculation in its own thread. The page asks for its progress."""
+
+    def __init__(self, server, req):
+        from .abinitio import run
+        self.req, self.cancel = req, threading.Event()
+        self.info = {"stage": "start", "scf_iteration": 0, "scf_count": 0, "step": 0,
+                     "done": 0, "total": None, "energy": None}
+        self.result = self.doc = self.error = None
+        self.started, self.ended = time.monotonic(), None
+        if server.closing.is_set():
+            self.cancel.set()
+        self._server, self._run_fn = server, run
+        self.thread = threading.Thread(target=self._run, name="specnu-abinitio", daemon=True)
+
+    def _progress(self, info):
+        self.info = info
+
+    def _run(self):
+        from .abinitio.api import Cancelled
+        r = self.req
+        try:
+            res = self._run_fn(r["molecule"], r["method"], r["basis"], optimize=r["optimize"],
+                               frequencies=r["frequencies"], progress=self._progress,
+                               cancel=self.cancel)
+            self.doc = _abinitio_document(res, r["isotopes"], r["isotopes_text"])
+            self.result = res
+        except Cancelled:
+            pass
+        except MemoryError:
+            self.error = {"message": "The calculation ran out of memory. Choose a smaller "
+                                     "basis set.", "field": "basis"}
+        except (ValueError, ArithmeticError, RuntimeError) as e:     # input, convergence
+            self.error = {"message": str(e), "field": None}
+        except Exception as e:                              # shown on the page, not lost in a thread
+            traceback.print_exc()
+            self.error = {"message": f"The calculation failed: {e}", "field": None}
+        finally:
+            self.ended = time.monotonic()
+            self._server.ab_lock.release()
+
+    def document(self) -> dict:
+        r = self.req
+        return {"running": self.ended is None, **self.info,
+                "seconds": (self.ended or time.monotonic()) - self.started,
+                "cancelled": self.cancel.is_set() and self.result is None,
+                "error": self.error, "warnings": r["warnings"],
+                "request": {"method": AB_METHODS[r["method"]], "basis": r["basis"],
+                            "nbf": r["nbf"], "natom": r["molecule"].natom,
+                            "optimize": r["optimize"], "frequencies": r["frequencies"],
+                            "state": r["state"]},
+                "result": self.doc}
+
+
+AB_FIELDS = ("xyz", "units", "charge", "multiplicity", "method", "basis", "optimize",
+             "frequencies", "isotopes", "state")
+
+
+def _abinitio_check(q):
+    """Check the input without running it: the number of atoms and basis functions."""
+    req = _abinitio_request(_object(q.body, *AB_FIELDS))
+    return {"natom": req["molecule"].natom, "nbf": req["nbf"], "basis": req["basis"],
+            "warnings": req["warnings"]}
+
+
+def _abinitio_run(q):
+    req = _abinitio_request(_object(q.body, *AB_FIELDS))
+    if not q.server.ab_lock.acquire(blocking=False):
+        raise HttpError(409, "An ab initio calculation is already running.", "abinitio")
+    try:
+        q.server.ab_job = job = AbInitioJob(q.server, req)
+        job.thread.start()
+    except BaseException:
+        q.server.ab_lock.release()
+        raise
+    return job.document()
+
+
+def _abinitio_job(q):
+    job = q.server.ab_job
+    return {"running": False, "result": None} if job is None else job.document()
+
+
+def _abinitio_cancel(q):
+    _object(q.body)
+    if q.server.ab_job is not None:
+        q.server.ab_job.cancel.set()
+    return _abinitio_job(q)
+
+
+def _finished(q):
+    job = q.server.ab_job
+    if job is None or job.result is None:
+        raise HttpError(409, "There is no finished calculation. Run one first.", "abinitio")
+    return job
+
+
+def _abinitio_isotopes(q):
+    """The results again for other isotopes, without a new calculation."""
+    d = _object(q.body, "isotopes")
+    job = _finished(q)
+    iso = d.get("isotopes") or ""
+    if not isinstance(iso, str) or len(iso) > 500:
+        raise InputError("Expected a short text such as 2=D.", "isotopes")
+    isotopes = _isotopes(iso, job.result.molecule)
+    job.doc = _abinitio_document(job.result, isotopes, iso.strip())
+    job.req = job.req | {"isotopes": isotopes, "isotopes_text": iso.strip()}
+    return job.document()
+
+
+def _abinitio_apply(q):
+    """Put the constants into a state of the current band, as one step that can be undone."""
+    d = _object(q.body, "state", "switch_model")
+    state = d.get("state", "ground")
+    if state not in STATES:
+        raise InputError("The state must be ground or excited.", "state")
+    switch = d.get("switch_model", False)
+    if not isinstance(switch, bool):
+        raise InputError("Expected true or false.", "switch_model")
+    job = _finished(q)
+    with q.session._lock:
+        names = {c.name for c in q.session.model.constants}
+        if not {"A", "B", "C"} <= names and not switch:
+            raise HttpError(409, f"The model {q.session.model.title} has no A, B and C. "
+                                 "Switch this band to the asymmetric top?", "switch_model")
+        try:
+            patch = job.result.apply_to_session(q.session, state, job.req["isotopes"] or None,
+                                                switch_model=switch)
+        except InputError:
+            raise
+        except ValueError as e:                     # the ab initio package's own InputError
+            raise InputError(str(e), "abinitio") from None
+    return _state(q) | {"applied": patch}
+
+
 #: path -> {method: (handler, body limit)}. A trailing "/" takes one more path segment.
 ROUTES = {
     "state": {"GET": (_state, 0)},
@@ -674,7 +1250,8 @@ ROUTES = {
     "band/": {"POST": (_edit_band, MAX_JSON), "DELETE": (_remove_band, MAX_JSON)},
     "view": {"GET": (_view, 0)},
     "data": {"POST": (_add_data, MAX_FILE)},
-    "data/": {"DELETE": (_remove_data, MAX_JSON)},
+    "data/preview": {"POST": (_preview_data, MAX_FILE)},
+    "data/": {"POST": (_edit_data, MAX_JSON), "DELETE": (_remove_data, MAX_JSON)},
     "near": {"GET": (_near, 0)},
     "assign": {"POST": (_assign, MAX_JSON)},
     "assignment/": {"POST": (_edit_assignment, MAX_JSON)},
@@ -685,12 +1262,25 @@ ROUTES = {
     "fit/profile": {"POST": (_profile_fit, MAX_JSON)},
     "fit/assign": {"POST": (_auto_assign, MAX_JSON)},
     "fit/job": {"GET": (_job, 0)},
+    "fit/outliers": {"POST": (_reject_outliers, MAX_JSON)},
+    "fit/round": {"POST": (_round, MAX_JSON)},
+    "fit/values": {"POST": (_apply_values, MAX_JSON)},
+    "fit/tests": {"POST": (_parameter_tests, MAX_JSON)},
+    "fit/derivatives": {"POST": (_derivatives, MAX_JSON)},
+    "import/lin": {"POST": (_import_lin, MAX_JSON)},
     "fit/cancel": {"POST": (_cancel_job, MAX_JSON)},
     "table/": {"GET": (_table, 0)},
     "open": {"POST": (_open, MAX_FILE)},
     "cache": {"GET": (_cache_info, 0)},
     "cache/clear": {"POST": (_clear_cache, MAX_JSON)},
     "export/": {"GET": (_export, 0)},
+    "abinitio/options": {"GET": (_abinitio_options, 0)},
+    "abinitio/check": {"POST": (_abinitio_check, MAX_JSON)},
+    "abinitio/run": {"POST": (_abinitio_run, MAX_JSON)},
+    "abinitio/job": {"GET": (_abinitio_job, 0)},
+    "abinitio/cancel": {"POST": (_abinitio_cancel, MAX_JSON)},
+    "abinitio/isotopes": {"POST": (_abinitio_isotopes, MAX_JSON)},
+    "abinitio/apply": {"POST": (_abinitio_apply, MAX_JSON)},
 }
 
 
@@ -854,6 +1444,9 @@ class Server(ThreadingHTTPServer):
         self.token = secrets.token_urlsafe(32)
         self.fitting, self.closing = threading.Lock(), threading.Event()
         self.job: Job | None = None
+        self.ab_lock = threading.Lock()         # one ab initio calculation at a time
+        self.ab_job: AbInitioJob | None = None
+        self.preview = None             # (key, numbers) of the file read last by data/preview
         self.files = {f"/{p.name}": p for p in WEB.glob("*")
                       if p.suffix in CONTENT_TYPES and p.is_file()
                       and (p.suffix != ".html" or p.name == "index.html")}
@@ -950,8 +1543,9 @@ class App:
             if not self._closed:
                 self._closed = True
                 self._server.closing.set()      # ends a running fit
-                if self._server.job is not None:
-                    self._server.job.cancel.set()
+                for job in (self._server.job, self._server.ab_job):
+                    if job is not None:
+                        job.cancel.set()
                 self._server.shutdown()
                 self._server.server_close()
                 self._server.drop_connections()

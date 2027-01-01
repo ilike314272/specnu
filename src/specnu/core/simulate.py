@@ -122,7 +122,7 @@ def line_shapes(lines: LineList, lower: Levels, upper: Levels, *, temperature: f
     intensity = lines.intensity
     if not (lorentz_j or lorentz_jj or saturation):
         return intensity, lorentz
-    J = upper.J[lines.upper]
+    J = upper.rotational_J[lines.upper]
     width = np.maximum(lorentz + lorentz_j * J + lorentz_jj * J * (J + 1.0), 0.0)
     if saturation and len(lines):
         kt, e0 = U.kt(temperature, units), lower.energy.min()
@@ -141,4 +141,5 @@ def line_shapes(lines: LineList, lower: Levels, upper: Levels, *, temperature: f
 def truncation(lower: Levels, temperature: float, units: str, spin=1.0) -> float:
     """Fraction of the population in the highest J block: a check that J max is enough."""
     w = spin * (2 * lower.J + 1) * np.exp(-(lower.energy - lower.energy.min()) / U.kt(temperature, units))
-    return float(w[lower.J == lower.J.max()].sum() / w.sum())
+    J = lower.rotational_J
+    return float(w[J == J.max()].sum() / w.sum())

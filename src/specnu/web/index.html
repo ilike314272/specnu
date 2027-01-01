@@ -17,6 +17,7 @@
     <button id="open" title="Open a project or an old SpecView file">Open…</button>
     <button id="save" title="Download the project file (Ctrl+S)">Save</button>
     <button id="import">Import data…</button>
+    <button id="abinitio-open" title="Calculate rotational constants, dipole components and distortion constants from a geometry">Ab initio…</button>
     <div class="menu">
       <button id="export" aria-haspopup="true" aria-expanded="false" aria-controls="export-menu">Export <span aria-hidden="true">▾</span></button>
       <div id="export-menu" class="pop" hidden>
@@ -24,6 +25,12 @@
         <button data-export="full"><span>Simulated spectrum, full range</span><small></small></button>
         <button data-export="lines"><span>Line list</span><small></small></button>
         <button data-export="assignments"><span>Assignments</span><small></small></button>
+        <div class="msep" role="separator"></div>
+        <button data-export="cat" title="SPCAT, JPL and CDMS catalogue format, in MHz"><span>Line list, SPCAT .cat</span></button>
+        <button data-export="hitran" title="160-character HITRAN records, in cm⁻¹"><span>Line list, HITRAN</span></button>
+        <button data-export="exomol-states" title="ExoMol energy levels, in cm⁻¹"><span>Line list, ExoMol .states</span></button>
+        <button data-export="exomol-trans" title="ExoMol transitions with Einstein A, in cm⁻¹"><span>Line list, ExoMol .trans</span></button>
+        <button data-export="lin" title="SPFIT line file, in the units of the page"><span>Assignments, SPFIT .lin</span></button>
       </div>
     </div>
     <span class="sep"></span>
@@ -34,6 +41,7 @@
   </div>
   <input id="open-file" type="file" accept=".json,.svw,.asn" hidden>
   <input id="data-file" type="file" multiple hidden>
+  <input id="lin-file" type="file" accept=".lin,.txt" hidden>
 </header>
 
 <div id="connection" class="bar bad" role="alert" hidden><span></span><button>Try again</button></div>
@@ -41,6 +49,23 @@
 
 <main>
   <section id="inputs" aria-label="Inputs">
+    <div id="data-head" class="heading"><h2 id="data-heading">Data</h2><button id="data-import" title="Read a measured spectrum from a file. It gets its own tab above the plot.">Import…</button></div>
+    <p id="no-data" class="hint">No data — <button id="no-data-import" class="link">Import data…</button> or <button id="no-data-simulate" class="link">Simulate</button></p>
+    <div id="data-props" role="group" aria-labelledby="data-heading" hidden>
+      <div class="grid">
+        <div class="wide"><label for="data-name">Name</label><input id="data-name" type="text" maxlength="100" autocomplete="off" spellcheck="false"></div>
+      </div>
+      <dl id="data-facts"></dl>
+      <div class="grid">
+        <div><label for="data-shift" title="Added to every position: a calibration of the measured spectrum">Shift <small data-unit></small></label><input id="data-shift" type="text" inputmode="decimal" autocomplete="off"></div>
+        <div><label for="data-scale" title="Every intensity is multiplied by this number">Intensity scale</label><input id="data-scale" type="text" inputmode="decimal" autocomplete="off"></div>
+        <div><label for="data-offset" title="Added to every intensity, after the scale">Baseline offset</label><input id="data-offset" type="text" inputmode="decimal" autocomplete="off"></div>
+        <div><label for="data-x-scale" title="Every position, after the shift, is multiplied by this number: a calibration of the measured spectrum">Position scale</label><input id="data-x-scale" type="text" inputmode="decimal" autocomplete="off"></div>
+        <div class="check"><label title="Fits of the whole spectrum and automatic assignment can use this data"><input id="data-fit" type="checkbox"> Use in fits</label></div>
+      </div>
+      <fieldset id="data-bands" hidden><legend title="The plot and the fits compare this data with the ticked bands only">Compare with</legend><div></div></fieldset>
+    </div>
+
     <div class="row">
       <label>Units <select id="units"><option value="cm-1">cm⁻¹</option><option value="MHz">MHz</option><option value="GHz">GHz</option></select></label>
       <label>Mode <select id="mode"><option value="electronic">Electronic</option><option value="rotational">Rotational</option></select></label>
@@ -75,12 +100,13 @@
     <div id="own-params" class="grid"></div>
     <details id="more"><summary>Saturation and widths that depend on J</summary><div id="more-params" class="grid"></div></details>
 
-    <div class="heading"><h2>Measured data</h2></div>
-    <ul id="datasets"></ul>
-    <p id="no-data" class="hint">None. Import a file, or drop one on the page.</p>
   </section>
 
   <section id="centre" aria-label="Spectrum">
+    <div id="plot-tabs">
+      <div id="views" role="tablist" aria-label="Plots"></div>
+      <button id="tab-import" class="plain" title="Import data into a new tab">+ Import…</button>
+    </div>
     <div class="toolbar" role="toolbar" aria-label="Plot">
       <div class="group">
         <button id="back" title="Previous view ([)" aria-label="Previous view">←</button>
@@ -109,8 +135,8 @@
         <button id="cancel-assign">Cancel (Esc)</button>
       </div>
     </div>
-    <div id="plot">
-      <canvas tabindex="0" role="application" aria-label="Spectrum plot. Left and right pan, plus and minus zoom, up and down move between lines, Enter lists the lines at the cursor." aria-describedby="tip"></canvas>
+    <div id="plot" role="tabpanel">
+      <canvas tabindex="0" role="application" aria-label="Spectrum plot. Left and right pan, plus and minus zoom, up and down move between lines, Enter lists the lines at the cursor, Shift+F10 opens the menu." aria-describedby="tip"></canvas>
       <p id="empty" hidden></p>
       <div id="tip" hidden></div>
       <div id="near" class="pop" role="dialog" aria-label="Lines here" tabindex="-1" hidden></div>
@@ -133,11 +159,13 @@
           <th scope="col" class="num">Observed</th>
           <th scope="col" class="num">Calculated</th>
           <th scope="col" class="num" id="sort-cell"><button id="sort" title="Sort by size of residual">Obs − calc <span aria-hidden="true"></span></button></th>
+          <th scope="col" class="num" title="Standard uncertainty of the observed position. Empty: the default of the fit options">Unc.</th>
+          <th scope="col" title="Lines ticked here at the same observed position are fitted as one blended observation">Blend</th>
           <th scope="col"><span class="sr">Remove</span></th>
         </tr></thead>
         <tbody></tbody>
       </table></div>
-      <div class="row under"><button id="auto">Assign automatically…</button><button id="clear" hidden>Remove all</button></div>
+      <div class="row under"><button id="auto">Assign automatically…</button><button id="import-lin" title="Read assignments from an SPFIT .lin file">Import .lin…</button><button id="clear" hidden>Remove all</button></div>
     </div>
     <div role="tabpanel" id="panel-fit" aria-labelledby="tab-fit" hidden>
       <div class="row"><label>Method <select id="method">
@@ -159,6 +187,22 @@
       <div id="assign-options" class="row" hidden>
         <label title="How far a calculated line may be from its peak in the first round. Empty: four half widths.">Tolerance <input id="tolerance" type="text" inputmode="decimal" autocomplete="off" placeholder="automatic"> <small data-unit></small></label>
       </div>
+      <details id="fit-options" hidden>
+        <summary>Options</summary>
+        <div class="grid">
+          <div><label for="opt-uncertainty" title="Uncertainty of lines without their own. Empty: relative weights, and σ̄ is in the units of the page">Default uncertainty <small data-unit></small></label><input id="opt-uncertainty" type="text" inputmode="decimal" autocomplete="off" placeholder="none"></div>
+          <div><label for="opt-method" title="Levenberg–Marquardt takes only steps that lower χ². Gauss–Newton takes full steps.">Method</label><select id="opt-method"><option value="lm">Levenberg–Marquardt</option><option value="gauss-newton">Gauss–Newton</option></select></div>
+          <div><label for="opt-iterations">Maximum iterations</label><input id="opt-iterations" type="text" inputmode="numeric" autocomplete="off"></div>
+          <div><label for="opt-outliers" title="Lines with a larger absolute Studentised residual are marked as outliers">Outlier threshold</label><input id="opt-outliers" type="text" inputmode="decimal" autocomplete="off"></div>
+          <div><label for="opt-robust" title="Lower the weight of lines with large residuals, round after round">Robust weights</label><select id="opt-robust"><option value="none">None</option><option value="huber">Huber</option><option value="bisquare">Bisquare</option><option value="watson">Watson</option></select></div>
+          <div><label for="opt-tuning" title="Tuning constant of the robust weights. Empty: 1.345 (Huber), 4.685 (bisquare), 1 (Watson)">Tuning constant</label><input id="opt-tuning" type="text" inputmode="decimal" autocomplete="off" placeholder="automatic"></div>
+          <div class="check wide"><label title="Multiply the errors by σ̄, so they reflect the scatter of the residuals. Turn off only if the uncertainties are exact."><input id="opt-scale" type="checkbox"> Scale errors by σ̄</label></div>
+          <div class="check wide"><label title="Assignments with exactly the same observed position become one blended observation"><input id="opt-merge" type="checkbox"> Treat lines at the same position as blends</label></div>
+        </div>
+        <fieldset id="opt-calibrate"><legend title="Fit a correction of the observed positions of each data set: scale × (observed + offset). Accept applies it to the Shift and Position scale of the data.">Calibrate data</legend><div></div></fieldset>
+        <fieldset><legend title="Set a constant from another: constant = factor × source + offset">Constraints</legend><div id="opt-constraints"></div><button id="add-constraint">Add constraint</button></fieldset>
+        <fieldset><legend title="A value of a constant from theory or another experiment, with its uncertainty. It counts as one more observation.">Priors</legend><div id="opt-priors"></div><button id="add-prior">Add prior</button></fieldset>
+      </details>
       <div id="data-options" class="row" hidden>
         <label>Data <select id="fit-data"></select></label>
         <label><input id="fit-visible" type="checkbox"> Visible range only</label>
@@ -190,6 +234,45 @@
 </footer>
 
 <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+<dialog id="abinitio" aria-labelledby="ab-title">
+  <div class="ab-head"><h2 id="ab-title">Ab initio calculation</h2><button id="ab-close" class="plain" title="Close (Esc). A running calculation goes on." aria-label="Close">✕</button></div>
+  <fieldset id="ab-input">
+    <legend class="sr">Input</legend>
+    <div class="ab-xyz">
+      <label for="ab-xyz">Geometry, xyz format</label>
+      <textarea id="ab-xyz" rows="5" spellcheck="false" autocomplete="off" aria-describedby="ab-xyz-help" placeholder="O  0.0000  0.0000  0.1173&#10;H  0.0000  0.7572 -0.4692&#10;H  0.0000 -0.7572 -0.4692"></textarea>
+      <p id="ab-xyz-help" class="hint">One atom per line: symbol and x, y, z. The atom count and comment lines are optional. Write D or O18 for isotopes.</p>
+      <div class="row"><button id="ab-load">Load .xyz…</button><button id="ab-example" class="link">Use water</button></div>
+    </div>
+    <div class="grid ab-grid">
+      <div><label for="ab-units">Coordinates in</label><select id="ab-units"><option value="angstrom">Ångström</option><option value="bohr">Bohr</option></select></div>
+      <div><label for="ab-charge">Charge</label><input id="ab-charge" type="text" inputmode="numeric" value="0" autocomplete="off"></div>
+      <div><label for="ab-mult" title="2S + 1. Empty: 1 for an even and 2 for an odd number of electrons">Multiplicity</label><input id="ab-mult" type="text" inputmode="numeric" placeholder="automatic" autocomplete="off"></div>
+      <div><label for="ab-method">Method</label><select id="ab-method"><option value="hf">HF</option><option value="mp2">MP2</option><option value="lda">LDA</option><option value="blyp">BLYP</option><option value="b3lyp">B3LYP</option></select></div>
+      <div><label for="ab-basis">Basis set</label><select id="ab-basis"><option value="STO-3G">STO-3G</option></select></div>
+      <div><label for="ab-state" title="Where Use these constants puts A, B, C and the distortion constants">Target state</label><select id="ab-state"><option value="ground">Ground</option><option value="excited">Excited</option></select></div>
+      <div class="wide3"><label for="ab-isotopes" title="Atoms are numbered from 1, in the order of the geometry. Give D, T, a mass number or a mass in u.">Isotopes</label><input id="ab-isotopes" type="text" placeholder="for example 2=D, 3=D" autocomplete="off" spellcheck="false"></div>
+    </div>
+    <div class="row ab-options">
+      <label><input id="ab-optimize" type="checkbox" checked> Optimize geometry</label>
+      <label title="Also gives IR intensities and the quartic distortion constants. Several times slower."><input id="ab-frequencies" type="checkbox" checked> Harmonic frequencies</label>
+    </div>
+  </fieldset>
+  <p id="ab-check" class="hint" role="status"></p>
+  <div id="ab-error" class="error" role="alert"></div>
+  <div id="ab-progress" hidden><progress max="1" aria-label="Progress of the calculation"></progress><span role="status"></span></div>
+  <div id="ab-result" hidden></div>
+  <div class="buttons">
+    <button id="ab-apply" hidden title="Put A, B, C, the quartic constants and the dipole components into the target state of the current band (one step, Undo reverts it)">Use these constants</button>
+    <button id="ab-copy" hidden>Copy summary</button>
+    <button id="ab-save" hidden>Save .json</button>
+    <span class="grow"></span>
+    <button id="ab-cancel" hidden>Cancel</button>
+    <button id="ab-run" class="primary">Run</button>
+  </div>
+  <input id="ab-file" type="file" accept=".xyz,.txt" hidden>
+</dialog>
+<div id="menu" class="pop" role="menu" aria-label="Plot" hidden></div>
 <div id="drop" hidden><p>Drop data files or a project</p></div>
 </body>
 </html>

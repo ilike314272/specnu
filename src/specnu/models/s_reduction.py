@@ -64,6 +64,7 @@ def _job(J, c):
 
 
 class SReducedTop(AsymmetricTop):
+    """Asymmetric top, S reduction (model "asymmetric-top-s")."""
     name = "asymmetric-top-s"
     title = "Asymmetric top, S reduction"
 

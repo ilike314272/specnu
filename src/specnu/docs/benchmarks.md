@@ -1,7 +1,8 @@
 # Benchmarks
 
-specnu is optimized for Intel Alder Lake CPUs. These numbers were measured on 2026-12-16 with
-`python -m specnu.bench` on this computer:
+specnu's compiled code is optimized for Intel Alder Lake CPUs (12th-generation Core). This page
+compares it with the plain numpy version of the same calculations. The numbers were measured on
+2026-12-16 with `python -m specnu.bench` on this computer:
 
 | | |
 |---|---|
@@ -16,7 +17,7 @@ specnu is optimized for Intel Alder Lake CPUs. These numbers were measured on 20
 Each time is the fastest of many runs. All numbers are in
 [docs/benchmarks/i7-12700F.json](../../../docs/benchmarks/i7-12700F.json).
 
-| Case | Size | numpy | native, 1 thread | native, P-cores | Gain |
+| Case | Size | numpy | compiled, 1 thread | compiled, P-cores | Gain |
 |---|---|--:|--:|--:|--:|
 | Voigt profile | 200,000 points, 2,000 lines | 5.67 s | 1.66 ms | 0.415 ms | 13,661x |
 | Minimum and maximum for the plot | 20,000,000 points to 1,500 | 12 ms | 5.75 ms | 3.06 ms | 3.9x |
@@ -42,6 +43,8 @@ Each time is the fastest of many runs. All numbers are in
 
 How to read this:
 
+- **P-cores** are the fast performance cores of the processor; the slower efficiency cores (E-cores)
+  are left to the rest of the system.
 - **Gain** compares numpy with the compiled code on the P-cores.
 - **Whole step** is what happens when you change a constant on the page. With J max 30
   it takes 4 to 22 ms, so the plot follows without delay. Without the compiled part, nearly all of that
@@ -53,8 +56,8 @@ How to read this:
 - The **Voigt profile** gains so much because the two versions work differently. numpy evaluates every
   line at every point. The compiled code uses short series far from each line, with an error below
   10⁻⁸ of the peak.
-- The numpy version of **Levels** already uses several threads. That is why one native thread can be
-  slower than numpy.
+- The numpy version of **Levels** already uses several threads. That is why one compiled thread can
+  be slower than numpy.
 
 ## Whole fits
 
@@ -71,7 +74,7 @@ top in a degenerate state.
 
 ## Against the version before the compiled line list
 
-The same calculation with commit `9f71965`. That version already had
+The same calculation with an earlier version of specnu (commit `9f71965`). That version already had
 the compiled line profile, so only these stages changed.
 
 | Case | Levels of the lower state | Line list |
@@ -126,5 +129,6 @@ python -m specnu.native.build
 python -m specnu.bench
 ```
 
-It takes about 5 minutes. Close other programs first. Add `--quick` for a short check that everything
+The build needs Windows and the Visual Studio C++ tools. The benchmark takes about 5 minutes. Close
+other programs first. Add `--quick` for a short check that everything
 works, `--markdown` for a table like the one above, or `--json FILE` for all numbers.

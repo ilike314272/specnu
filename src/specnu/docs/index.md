@@ -1,89 +1,106 @@
 # specnu
 
-specnu simulates, assigns and fits rotationally resolved molecular spectra. It runs as a small web
-app on your own computer: your data stays there, and the page works in any modern browser.
+specnu simulates, assigns and fits rotationally resolved molecular spectra. You give it the
+constants of a molecule, and it calculates the energy levels, the transitions and the spectrum.
+You load a measured spectrum, match calculated lines to measured peaks, and specnu fits the
+constants to your measurements, with their uncertainties.
 
-**Optimized for Intel Alder Lake CPUs** (12th-generation Core). Hand-written AVX2/FMA and assembly
-kernels run on the P-cores. specnu also runs on other computers, only slower, and it does not use
-the graphics card.
+specnu is a Python library and a small web app. The app runs on your own computer and opens in
+your web browser; your data never leaves the computer.
 
-![A fitted spectrum: measured data above, the simulation below, the fit results underneath](pictures/5-accepted.png)
+![A fitted spectrum: measured data above, the simulation below, the fit results on the right](pictures/5-accepted.png)
 
-## Start in three steps
+## Who it is for
 
-1. **Install.** You need [Python](https://www.python.org/downloads/) 3.11 or newer. In a terminal,
-   in the specnu folder:
+specnu is for spectroscopists who analyse high-resolution spectra of gas-phase molecules:
+microwave and millimetre-wave rotational spectra, infrared rovibrational bands, and rotationally
+resolved electronic bands. It covers, among others:
 
-   ```
-   pip install -e .
-   ```
+- closed-shell asymmetric, symmetric and spherical tops, and linear molecules;
+- radicals and molecules with electron spin (doublets, triplets and higher multiplicities);
+- hyperfine structure, Stark and Zeeman effects, Raman spectra and interacting vibrational states;
+- diatomic and triatomic molecules calculated directly from a potential-energy curve or surface.
 
-   This also installs numpy and scipy if you do not have them. Nothing else is needed.
+If you have used SPFIT/SPCAT, PGOPHER or SpecView, you will find the same ideas here. specnu can
+read SPFIT `.lin` files and old SpecView projects, and write SPCAT, HITRAN and ExoMol line lists.
 
-2. **Start the app.**
+## Install
 
-   ```
-   python -m specnu
-   ```
+You need [Python](https://www.python.org/downloads/) 3.11 or newer. Open a terminal in the specnu
+folder and run:
 
-   Your browser opens with a simulated spectrum. Press Ctrl+C in the terminal to stop. To start with
-   the example data instead: `python -m specnu examples/asymmetric-top.dat`.
+```
+pip install -e .
+```
 
-3. **Follow the five-minute [tutorial](guide.md#tutorial-from-data-to-constants).**
+This also installs numpy and scipy if they are missing. Nothing else is required.
 
-To read this documentation without the app, run `python -m specnu docs`. In the app, the **Help**
-button opens it in a new tab. Formulas are drawn by the browser, and the search box at the top finds
-any word on any page (press `/` to jump to it).
+## First run
+
+```
+python -m specnu
+```
+
+Your browser opens with a simulated spectrum. Change a constant on the left and the plot follows.
+Press Ctrl+C in the terminal to stop specnu.
+
+To start with the example data instead:
+
+```
+python -m specnu examples/asymmetric-top.dat
+```
+
+Then follow [Getting started](getting-started.md): a ten-minute tutorial from a measured spectrum
+to fitted constants.
+
+## Read this documentation
+
+This documentation is a website. Open it with
+
+```
+python -m specnu docs
+```
+
+or with the **Help** button in the app. The search box at the top finds any word on any page
+(press `/` to jump to it), and formulas are drawn by the browser. The same pages can be read on
+GitHub in the folder `src/specnu/docs`.
 
 ![This documentation in the browser, with rendered formulas](pictures/14-docs.png)
 
-**For full speed**, build the compiled part once. On Windows with the Visual Studio C++ tools:
+## Where to go next
+
+| I want to | Read |
+|---|---|
+| Try the app step by step | [Getting started](getting-started.md) |
+| Look up a part of the app: data, plot, assignments, fits, tables, files | [User guide](guide.md) |
+| Understand the fit, its statistics and its options | [Fitting and statistics](fitting.md) |
+| Choose a model for my molecule | [Models overview](models.md) |
+| Fit a whole spectrum without assigning lines | [User guide: fit the whole spectrum](guide.md#fit-the-whole-spectrum) |
+| Predict constants with a quantum-chemistry calculation | [Ab initio calculations](abinitio.md) |
+| Use specnu in scripts and notebooks | [Python interface](python.md) |
+| Understand the calculation behind the plot | [How specnu works](how-it-works.md) |
+| Change the code or add a model | [Developer guide](developer.md) |
+
+![A whole-spectrum fit: search bounds and the constants found](pictures/8-profile-fit.png)
+
+## Good to know
+
+- specnu is tested on Windows 11 with Python 3.14. It should also run on macOS and Linux.
+- Slow calculations are saved on disk and reused when the same inputs come again. See
+  [Saved calculations](guide.md#saved-calculations).
+- Old SpecView files (`.svw`, `.asn`) open for every model except SOCJT. See
+  [Old SpecView models](models.md#old-specview-models).
+
+## Performance
+
+specnu contains compiled code (C++ and assembly) for its most time-consuming steps. It is
+optimized for Intel Alder Lake CPUs (12th-generation Core) and needs a processor with AVX2 and FMA
+instructions. On Windows with the Visual Studio C++ build tools, build it once with
 
 ```
 python -m specnu.native.build
 ```
 
-It needs a CPU with AVX2 and FMA. Without it specnu uses numpy and gives the same results.
-
-## What you can do
-
-| Task | Where to read |
-|---|---|
-| Simulate a spectrum and watch it change with a constant | [Guide](guide.md#change-a-constant-and-watch-the-effect) |
-| Assign lines with two clicks and fit constants with errors | [Tutorial](guide.md#tutorial-from-data-to-constants) |
-| Fit a whole spectrum without assigning a line | [Guide](guide.md#fit-the-whole-spectrum) |
-| Assign lines automatically | [Guide](guide.md#assign-lines-automatically) |
-| Combine hot bands, isotopologues or bands that share a state | [Guide](guide.md#put-several-bands-into-one-spectrum) |
-| Choose a model: asymmetric and symmetric tops, hyperfine structure, radicals, triplets, linear molecules | [Models](models.md) |
-| Open old SpecView files (`.svw`, `.asn`) | [Guide](guide.md#open-an-old-specview-file) |
-| Script it from Python or a notebook | [Python](python.md) |
-| Understand what happens inside | [How specnu works](how-it-works.md) |
-| Change the code or add a model | [Developer guide](developer.md) |
-| See how fast it is | [Benchmarks](benchmarks.md) |
-
-![A whole-spectrum fit: search bounds and the constants found](pictures/8-profile-fit.png)
-
-## The models at a glance
-
-| Molecule | Model |
-|---|---|
-| Closed-shell asymmetric top | Asymmetric top (A or S reduction) |
-| … with one quadrupolar nucleus (¹⁴N, ³⁵Cl) | Asymmetric top, quadrupole hyperfine |
-| Closed-shell symmetric top, parallel and perpendicular bands | Symmetric top, A or E state |
-| Radical, $S = \tfrac{1}{2}$ | Doublet with spin-rotation, or Doublet, no symmetry |
-| Two close electronic states | Two coupled doublet states |
-| Triplets and higher spins | Asymmetric top, any spin; Linear molecule, any spin |
-| Linear molecules | Linear molecule, singlet or doublet states |
-| Methoxy and other ²E symmetric tops | Symmetric top, doublet E state |
-
-Every model is built from operator matrices and checked against independent calculations. The
-formulas are on the [Models](models.md) page.
-
-## Good to know
-
-- Tested on Windows 11 with Python 3.14. It should run on macOS and Linux, where the compiled part
-  is not available.
-- specnu needs no quantum-chemistry program. Calculated constants make good starting values.
-- Calculations are saved on disk and reused when the same inputs come again. See
-  [Manage saved calculations](guide.md#manage-saved-calculations).
-- To run the tests: `python -m unittest`. To measure the speed: `python -m specnu.bench`.
+Without the compiled code, specnu uses numpy and gives the same results, only more slowly. The
+difference matters mostly for whole-spectrum fits. [Benchmarks](benchmarks.md) gives the numbers
+and explains how to measure your own computer.

@@ -80,6 +80,7 @@ def _shifted(c, g):
 
 
 class QuadrupoleTop:
+    """Asymmetric top, quadrupole hyperfine (model "asymmetric-top-quadrupole")."""
     name = "asymmetric-top-quadrupole"
     title = "Asymmetric top, quadrupole hyperfine"
     qn_names = ("J", "Ka", "Kc", "2F")

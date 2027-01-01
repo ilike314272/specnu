@@ -39,10 +39,13 @@ pre.formula { border-left: 3px solid var(--accent); }
 .side { position: sticky; top: 52px; align-self: flex-start; width: 260px; flex: none; height: calc(100vh - 52px);
         overflow-y: auto; padding: 20px 12px; background: var(--side); border-right: 1px solid var(--line); }
 .side ul { list-style: none; margin: 0; padding: 0; }
-.side > ul > li > a { display: block; padding: 6px 10px; border-radius: 6px; color: var(--ink); text-decoration: none; font-weight: 600; }
+.side .group + .group { margin-top: 14px; }
+.side .group-title { display: block; padding: 4px 10px; color: var(--muted); font-size: 12px; font-weight: 700;
+                     letter-spacing: 0.06em; text-transform: uppercase; }
+.side .group > ul > li > a { display: block; padding: 5px 10px; border-radius: 6px; color: var(--ink); text-decoration: none; font-weight: 600; }
 .side a[aria-current] { background: var(--mark); }
 .side .sections a { display: block; padding: 3px 10px 3px 22px; color: var(--muted); font-size: 14px; text-decoration: none; }
-.side .sections a:hover, .side > ul > li > a:hover { color: var(--link); }
+.side .sections a:hover, .side .group > ul > li > a:hover { color: var(--link); }
 
 main { flex: 1; min-width: 0; padding: 24px 40px 40px; }
 article { max-width: 860px; }

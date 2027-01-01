@@ -339,6 +339,58 @@ class Api(ServerCase):
                                                 "observed": 2.0, "snap": 0.6})
         assert d["assignments"][0]["observed"] == 1.5
 
+    def test_data_tabs_and_settings(self):
+        body = "\n".join(f"{x:.3f} {1 + (abs(x - 22500) < 0.02):.1f}" for x in np.arange(22490, 22510, 0.01)).encode()
+        a = self.c.call("POST", "/api/data?name=a.dat", body)["datasets"][0]
+        (a, b) = self.c.call("POST", "/api/data?name=b.dat", body)["datasets"]
+        assert b["current"] and not a["current"] and b["file"] == "b.dat" and b["read_as"] == "cm-1"
+        d = self.c.call("POST", f"/api/data/{a['id']}", {"select": True})
+        assert [x["current"] for x in d["datasets"]] == [True, False]
+        v = self.c.call("GET", "/api/view?lo=22495&hi=22505&bins=50")
+        assert [x["id"] for x in v["data"]] == [a["id"]]            # only the selected data
+        d = self.c.call("POST", f"/api/data/{a['id']}", {"name": "  Jet\nscan  ", "shift": 1.5, "scale": 2,
+                                                         "offset": -1, "fit": False})
+        x = d["datasets"][0]
+        assert (x["name"], x["x_min"], x["fit"], x["file"]) == ("Jet scan", 22491.5, False, "a.dat")
+        y = self.c.call("GET", "/api/view?lo=22499&hi=22503&bins=4000")["data"][0]
+        assert max(y["max"]) == 3                                  # 2 * 2 - 1
+        for bad, field in [({"name": ""}, "data.name"), ({"name": "x" * 101}, "data.name"),
+                           ({"scale": 0}, "data.scale"), ({"shift": "1"}, "data.shift"),
+                           ({"fit": 1}, "data.fit"), ({"bands": ["b9"]}, "data.bands"),
+                           ({"colour": 1}, "data.colour"), ({"select": "yes"}, "select")]:
+            with self.subTest(bad=bad):
+                assert self.c.error("POST", f"/api/data/{a['id']}", bad)["field"] == field
+        assert self.c.error("POST", "/api/data/nope", {"select": True})["field"] == "data"
+        assert self.c.error("POST", "/api/data/nope", {})["field"] == "data"
+        j = self.c.call("POST", "/api/fit/assign", {"data": a["id"]})
+        while j["running"]:
+            time.sleep(0.05)
+            j = self.c.call("GET", "/api/fit/job")
+        assert j["error"]["field"] == "data" and "not used in fits" in j["error"]["message"]
+        assert self.c.call("POST", "/api/undo")["datasets"][0]["name"] == "a.dat"
+        # export of the visible measured data follows the name and the settings
+        self.c.call("POST", "/api/redo")
+        r, text = self.c.raw("GET", f"/api/export/data?id={a['id']}&lo=22499.99&hi=22500.03")
+        assert r.status == 200 and "Jet scan-cm-1.txt" in r.getheader("Content-Disposition")
+        rows = [list(map(float, line.split("\t"))) for line in text.decode().splitlines()]
+        assert rows[0][0] == 22499.99 and {row[1] for row in rows} <= {1.0, 3.0}
+        self.c.error("GET", "/api/export/data?id=nope")
+
+    def test_data_preview(self):
+        body = "\n".join(f"{x:.4f} 1" for x in np.linspace(444, 445, 100)).encode()
+        p = self.c.call("POST", "/api/data/preview?name=c%2Fscan.txt", body)
+        assert (p["name"], p["n"], p["x_min"], p["x_max"], p["guess"]) == ("scan.txt", 100, 444, 445, "nm")
+        assert self.c.call("GET", "/api/state")["datasets"] == []            # nothing added yet
+        assert self.c.error("POST", "/api/data?preview=wrong&x_unit=nm")["field"] == "data"
+        d = self.c.call("POST", f"/api/data?preview={p['key']}&x_unit=nm")["datasets"][0]
+        assert d["read_as"] == "nm" and d["x_unit"] == "nm" and abs(d["x_max"] - 1e7 / 444) < 1e-6
+        assert self.c.error("POST", f"/api/data?preview={p['key']}")["field"] == "data"   # used once
+        p = self.c.call("POST", "/api/data/preview?name=m.txt", b"674000 1\n674100 2\n674200 1\n")
+        d = self.c.call("POST", f"/api/data?preview={p['key']}&x_unit=MHz")["datasets"][1]
+        assert d["read_as"] == "MHz" and abs(d["x_min"] - 674000 / 29979.2458) < 1e-9
+        assert self.c.error("POST", "/api/data/preview", b"")["field"] == "data"
+        assert self.c.error("POST", "/api/data?name=x&x_unit=eV", b"1 2\n2 3\n")["field"] == "x_unit"
+
     def test_export_and_open(self):
         line = self.first_line()
         self.c.call("POST", "/api/assign", {"lower": line["lower"], "upper": line["upper"],
@@ -455,6 +507,21 @@ class Security(ServerCase):
             with self.subTest(path=path):
                 c.error("GET", path, status=404)
         c.error("POST", "/", "x", status=405)
+
+    def test_page_has_tabs_data_section_and_menu(self):
+        page = self.c.raw("GET", "/", token=False)[1].decode()
+        for element in ('id="views" role="tablist"', 'id="plot" role="tabpanel"', 'id="tab-import"',
+                        'id="menu" class="pop" role="menu"', 'id="data-props"', 'id="data-name"',
+                        'id="data-shift"', 'id="data-scale"', 'id="data-offset"', 'id="data-fit"',
+                        'id="data-bands"', 'id="no-data"', 'id="no-data-simulate"', 'id="fit-data"'):
+            with self.subTest(element=element):
+                assert element in page
+        assert " style=" not in page and "<script>" not in page        # nothing the CSP would block
+        script = self.c.raw("GET", "/app.js", token=False)[1].decode()
+        for text in ("data/preview", "Import and set up simulation", "Rename this plot…",
+                     "Export visible range…", "Remove assignment", "Lines near here", "'F10'"):
+            with self.subTest(text=text):
+                assert text in script
 
     def test_missing_page(self):
         with mock.patch.object(server, "WEB", pathlib.Path("no-such-folder")):
