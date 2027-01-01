@@ -12,8 +12,8 @@ are the labels you see on the screen.
 |---|---|
 | Top bar | Project title, **Open…**, **Save**, **Import data…**, **Ab initio…**, **Export**, **Undo**, **Redo**, **Help** |
 | Left sidebar | **Data**, then **Units** and **Mode**, **Bands**, **Model**, **Constants** and **Parameters** |
-| Centre | One tab per measured spectrum, the plot toolbar, and the plot |
-| Right sidebar | The tabs **Assignments**, **Fit** and **Levels**. On a narrow window they move below the plot |
+| Centre | One tab per measured spectrum, the **View** switch, the plot toolbar, and the plot |
+| Right sidebar | The tabs **Assignments**, **Fit** and **Levels**. On a narrow window they move below the plot. Drag the border between them and the plot to resize; double-click it for the usual size |
 | Bottom bar | Cursor position, number of calculated lines, rms of the active assignments, **Saved calculations** |
 
 **Undo** and **Redo** (Ctrl+Z and Ctrl+Y) work for every change: constants, settings, assignments,
@@ -93,6 +93,12 @@ range**), two boxes for the range shown, and these options:
 - **Lines** shows the sticks, one per calculated transition.
 - **Overlay** draws the measured and the simulated spectrum on top of each other instead of one
   above the other.
+- **Difference** adds the measured minus the simulated spectrum below the plot. The simulation is
+  first scaled to the whole data set by least squares, with a constant baseline. The legend shows the
+  rms of the difference.
+
+  ![The difference below the plot after a fit](pictures/23-difference.png)
+
 - **Lock Y** keeps the vertical scale fixed while you move around.
 - **?** lists all mouse and keyboard commands.
 
@@ -116,6 +122,42 @@ position under the pointer. The menu shows only the items that apply there:
 | **Hide simulation** / **Show simulation** | Hides or shows the simulated spectrum |
 | **Hide lines (sticks)** / **Show lines (sticks)** | Hides or shows the sticks |
 
+### Other views of the spectrum
+
+**View**, above the plot, replaces the spectrum by a diagram. All views show the selected plot tab
+and follow every change of the constants.
+
+**Energy levels** draws the levels of the upper and the lower state against J.
+
+![Energy levels of an asymmetric top against J, coloured by Ka](pictures/20-energy-levels.png)
+
+- **Subtract B·J(J+1)** draws the reduced energy $E - B\,J(J+1)$, so that small shifts are visible.
+  Leave **B** empty to use the slope of the lowest levels of each state, or type a value.
+- **Colour by** chooses the quantum number that sets the colour, and **Against** the horizontal axis.
+- Click a level to join it to the levels it has transitions with. The **Levels** tab then lists these
+  lines.
+
+**Fortrat** plots J″ of every line against its position, coloured by branch, with the measured
+spectrum below. A branch that turns back forms a band head. Click a point to open the branch as a
+Loomis–Wood plot, or to show or assign the line in the spectrum.
+
+![Fortrat diagram above the measured spectrum](pictures/21-fortrat.png)
+
+**Loomis–Wood** cuts the spectrum into one strip for each line of a series and stacks the strips by
+J″, each centred on the calculated position. Peaks that belong to the series lie on a smooth curve,
+even where the constants are still wrong. This makes it a good view to assign a crowded spectrum.
+
+![Loomis–Wood plot of an R branch; dots mark the assigned lines](pictures/22-loomis-wood.png)
+
+1. Choose a branch under **Series**. The strongest is first; **‹** and **›** step through the list.
+2. Set the half width of the strips with **±**, or with **+** and **−**.
+3. Click the peak in a row to assign it to the line of that row. Dots mark assigned lines, and grey
+   ticks show other calculated lines. Right-click a row to remove its assignment.
+4. Fit after a few rows. The peaks move to the dashed centre line, and you can follow the series to
+   higher J.
+
+Without measured data the rows show the simulation.
+
 ## Bands, models and constants
 
 ### Constants
@@ -128,6 +170,10 @@ To change a value, type it, or click in the field and press the up or down arrow
 repeated steps). **Arrow keys step by** sets the step: a percentage of the value or a fixed amount.
 **from 0 by** sets the first step of a constant that is 0. All steps made in one go are undone
 together.
+
+Models with many constants show them in groups, such as **Rotation** and **Quartic distortion**. Click a
+heading to open or close it; it says how many constants are set and fitted. Groups in which every
+constant is 0 start closed. For the longest lists, a box above the table filters by name or meaning.
 
 ### Parameters
 
@@ -146,9 +192,11 @@ weights) are listed under **Parameters of this band**.
 
 ### Choose a model
 
-The **Model** menu lists every registered model. The [Models overview](models.md) says which model
-suits which molecule. When you switch models, constants with the same name are kept. Assignments are
-removed when the level labels differ; **Undo** brings them back.
+The **Model** menu lists every registered model by family, such as linear molecules or
+asymmetric tops. The [Models overview](models.md) says which model suits which molecule. When you
+switch models, constants with the same name are kept. If the new model has no lines with them, specnu
+uses a dipole component that has lines or the default constants of the model, and says so at the
+bottom of the window. Assignments are removed when the level labels differ; **Undo** brings them back.
 
 ### Several bands in one spectrum
 
@@ -234,6 +282,7 @@ The ideas behind them are explained in [Fitting and statistics](fitting.md).
 
 | Option | Meaning |
 |---|---|
+| **Fit to** | **Line positions**, or **Lower-state** or **Upper-state differences** between lines that share a level. Differences depend on one state only, so they fit that state even if the other is perturbed. See [Fitting and statistics](fitting.md) |
 | **Default uncertainty** | Uncertainty of lines that have none in **Unc.** Empty: all lines have the relative weight 1, and σ̄ is in the units of the page |
 | **Method** | **Levenberg–Marquardt** takes only steps that lower χ²; **Gauss–Newton** takes full steps |
 | **Maximum iterations** | Stop after this many steps (default 100) |
@@ -271,6 +320,8 @@ These buttons work on the result:
 | **Reject outliers and refit** | Switches off the worst line beyond the outlier threshold and fits again, until no line is beyond it. **Accept** keeps those lines switched off |
 | **Round constants** | Rounds each constant to the fewest digits the lines allow, refitting the others (Le Roy's method). **Use rounded values** applies them |
 | **Test parameters** | For each fitted constant, whether it is significant; for each constant not fitted, whether it would improve the fit (t value, F-test and ΔBIC) |
+| **Term values** | The energy of every assigned upper level as a free parameter, without a model of the upper state. Shows which levels are perturbed |
+| **Try other starts** | Fits again from 24 random starting points, to see whether there is another minimum |
 | **Check derivatives** | Compares the derivatives used by the fit with finite differences |
 | **Predicted uncertainties** | Downloads every line of the band, as CSV, with the uncertainty of its position predicted from this fit |
 
@@ -333,8 +384,12 @@ ticked constants on the spectrum itself. It then matches peaks that are mostly d
 fits the constants, and repeats this with more lines and a smaller tolerance. A match that does not
 fit in with the others is dropped. Lines you assigned yourself stay as they are.
 
+specnu also tries starting points with the constants of the two states exchanged, because a fit that
+begins with equal states can end with the change reversed.
+
 Read the sentence above the result: of the lines that should be visible on their own, nearly all
-must have a peak, and many more than would by chance. If the first round finds too few lines, enter
+must have a peak, and many more than would by chance. A warning names strong calculated lines without
+a peak: the constants are then probably a wrong solution, however small the residuals are. If the first round finds too few lines, enter
 a larger **Tolerance** (empty means four half widths).
 
 In simulated tests with up to 400 foreign lines among 650, no line was assigned wrongly, but fewer
@@ -432,7 +487,9 @@ $\delta_K$ and $\phi_J$ to $\phi_K$.
 
 **Ab initio…** in the top bar opens a dialog that calculates rotational constants, dipole
 components and quartic distortion constants from a molecular geometry, and writes them into the
-ground or excited state of the selected band with **Use these constants**. See
+ground or excited state of the selected band with **Use these constants**. With **Anharmonic
+constants (VPT2)** it also gives ground-state constants, and **Set up this band** simulates a
+fundamental band. See
 [Ab initio calculations](abinitio.md#in-the-app).
 
 ### Find a good starting point
@@ -511,6 +568,8 @@ Deleting them is always safe; your projects and data are not stored there.
 | Enter | The same as a click at the cursor |
 | Right-click, Shift+F10 | The context menu |
 | Esc | Cancel |
+| ↑ ↓ ← → in the Loomis–Wood plot | Choose the row, move the cursor. Enter assigns the peak there, Delete removes the assignment |
+| Two fingers on a touch screen | Zoom |
 | Double-click or F2 on a plot tab | Rename it. Delete removes it |
 | ↑ ↓ in a value | Change it by the chosen step |
 | Ctrl+Z, Ctrl+Y | Undo, redo |

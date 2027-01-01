@@ -50,7 +50,8 @@ with mu_0 = mu_z, mu_(+-1) = -+(mu_x +- i mu_y)/sqrt 2.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import astuple, dataclass, field
+from functools import lru_cache
 
 import numpy as np
 import scipy.linalg
@@ -277,6 +278,17 @@ class Vibrations:
     operators: dict = field(default_factory=dict)
 
 
+@lru_cache(8)
+def _kinetic_parts(molecule, embedding, r, r2, alpha):
+    """(inverse metric, pseudopotential) at the points of a grid. They do not depend on the potential, so a fit
+    or a slider needs them once."""
+    mol = Molecule(*molecule)
+    p = [v.ravel() for v in np.meshgrid(r, r2, alpha, indexing="ij")]
+    G, U = inverse_metric(mol, *p, embedding)[0], pseudopotential(mol, *p)
+    G.flags.writeable = U.flags.writeable = False
+    return G, U
+
+
 class Triatomic:
     """A triatomic molecule with a potential surface (and optionally a dipole surface).
 
@@ -294,8 +306,7 @@ class Triatomic:
         """(H_vib as a dense N x N matrix, pointwise G (N, 6, 6), derivative matrices)."""
         R1, R2, A = grid.mesh()
         p = (R1.ravel(), R2.ravel(), A.ravel())
-        G, _ = inverse_metric(self.mol, *p, self.embedding)
-        U = pseudopotential(self.mol, *p)
+        G, U = _kinetic_parts(astuple(self.mol), self.embedding, *(tuple(v.tolist()) for v in (grid.r, grid.r2, grid.alpha)))
         V = np.asarray(self.pes(*p), float)
         if not np.isfinite(V).all():
             raise TriatomicError("The potential surface returned values that are not numbers on the grid.")

@@ -27,6 +27,11 @@ def use_native() -> bool:
     return _native() is not None
 
 
+def compiled(native: bool | None = None):
+    """The module with the compiled kernels, or None for numpy (not built, switched off, or `native` False)."""
+    return None if native is False else _native()
+
+
 def eri_cartesian(basis, *, native: bool | None = None) -> np.ndarray:
     """(ab|cd) over the Cartesian functions."""
     n = basis.ncart
@@ -50,6 +55,32 @@ def eri_gradient(basis, molecule, P, Pa, Pb, kx, *, native: bool | None = None):
     return I.eri_gradient(basis, molecule, P, Pa, Pb, kx)
 
 
+def eri_final(basis, *, native: bool | None = None) -> np.ndarray:
+    """(ij|kl) over the final (Cartesian or pure) functions."""
+    if basis.ncart ** 4 * 8 <= MAX_MEMORY and (lib := compiled(native)) is not None:
+        return lib.eri_final(basis)
+    e = eri_cartesian(basis, native=native)
+    return np.ascontiguousarray(e if basis.is_identity else transform4(e, basis.c2p))
+
+
+def one_electron(basis, kind: str, molecule=None, origin=None, *, native: bool | None = None) -> np.ndarray:
+    """:func:`integrals.one_electron`, compiled if possible."""
+    code = compiled(native) or I
+    return code.one_electron(basis, kind, molecule, origin)
+
+
+def one_electron_derivatives(basis, molecule, kind: str, *, native: bool | None = None) -> np.ndarray:
+    """:func:`integrals.one_electron_derivatives`, compiled if possible."""
+    code = compiled(native) or I
+    return code.one_electron_derivatives(basis, molecule, kind)
+
+
+def nuclear_derivative_gradient(basis, molecule, P, *, native: bool | None = None) -> np.ndarray:
+    """:func:`integrals.nuclear_derivative_gradient`, compiled if possible."""
+    code = compiled(native) or I
+    return code.nuclear_derivative_gradient(basis, molecule, P)
+
+
 def transform4(eri: np.ndarray, c: np.ndarray) -> np.ndarray:
     """(ij|kl) in the basis given by the columns of c: sum c_ai c_bj c_ck c_dl (ab|cd)."""
     out = np.tensordot(eri, c, axes=([3], [0]))
@@ -67,28 +98,29 @@ class Integrals:
         self.basis = basis
         self.native = native
         b = basis
-        self.S = b.to_final(I.one_electron(b, "S"))
-        self.T = b.to_final(I.one_electron(b, "T"))
-        self.V = b.to_final(I.one_electron(b, "V", molecule))
+        self.S = b.to_final(one_electron(b, "S", native=native))
+        self.T = b.to_final(one_electron(b, "T", native=native))
+        self.V = b.to_final(one_electron(b, "V", molecule, native=native))
         self.H = self.T + self.V
         self._eri = None
 
     @property
     def eri(self) -> np.ndarray:
         if self._eri is None:
-            e = eri_cartesian(self.basis, native=self.native)
-            if not self.basis.is_identity:
-                e = transform4(e, self.basis.c2p)
-            self._eri = np.ascontiguousarray(e)
+            self._eri = eri_final(self.basis, native=self.native)
         return self._eri
 
     def dipole_matrices(self, origin) -> np.ndarray:
-        return self.basis.to_final(I.one_electron(self.basis, "D", origin=np.asarray(origin)))
+        return self.basis.to_final(one_electron(self.basis, "D", origin=np.asarray(origin),
+                                                native=self.native))
 
     def jk(self, dms, want_k=True):
         """Coulomb and exchange matrices J(D), K(D) for a list of densities."""
         eri = self.eri
         n = eri.shape[0]
+        if len(dms) and (lib := compiled(self.native)) is not None:
+            js, ks = lib.jk(eri, dms, want_k)
+            return list(js), list(ks)
         flat = eri.reshape(n * n, n * n)
         js, ks = [], []
         for d in dms:

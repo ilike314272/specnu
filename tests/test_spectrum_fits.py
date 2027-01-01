@@ -1,6 +1,7 @@
 """Transport losses, batches of spectra, profile fits, automatic assignment and tables."""
 import threading
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import numpy as np
@@ -35,6 +36,9 @@ def measured(*, noise=0.01, foreign=0, off=3e-4, seed=0, span=12.0, n=20001):
     s.update({"te": TE + 5 * off, "vary": {"excited": list(TRUE), "te": True},
               "constants": {"excited": {k: v * (1 + off * rng.normal()) for k, v in TRUE.items()}}})
     return s
+
+
+ROOT = Path(__file__).parents[1]
 
 
 class Transport(unittest.TestCase):
@@ -142,6 +146,21 @@ class ProfileFit(unittest.TestCase):
 
 
 class Automatic(unittest.TestCase):
+    def test_reversed_change(self):
+        """From equal states, the mirror image (the constants of the states exchanged) fits most lines."""
+        s = specnu.Session("asymmetric-top")
+        s.load_data(ROOT / "examples" / "asymmetric-top.dat")
+        keys = [("te", "te")] + [(state, n) for state in ("ground", "excited") for n in "ABC"]
+        r = s.auto_assign(vary=keys)
+        got = {(p["state"], p["name"]): p["value"] for p in r.params}
+        for key, want in {("ground", "A"): 5.65586966, ("excited", "A"): 5.585, ("excited", "B"): 1.4425,
+                          ("excited", "C"): 1.1515}.items():
+            self.assertAlmostEqual(got[key], want, delta=.001)
+        self.assertEqual((r.found, r.warnings), (r.expected, []))
+        with mock.patch.object(profilefit.Local, "_others", lambda self, u: ()):
+            r = s.auto_assign(vary=keys)
+        self.assertIn("strong calculated line", " ".join(r.warnings))       # the wrong solution is noticed
+
     def test_assigns_and_fits(self):
         s = measured(foreign=60, seed=2)
         r = s.auto_assign()

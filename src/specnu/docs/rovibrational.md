@@ -252,7 +252,86 @@ e, c, basis = tri.rotational_levels(vib, J=3)   # J = 3 in the contracted basis
 res, details = vpt2.triatomic(tri)              # harmonic wavenumbers and VPT2 fundamentals
 ```
 
-Other useful functions:
+## Polyatomic molecules from a force field
+
+`specnu.rovib.polyatomic` treats semirigid molecules of any size and shape with a quartic force field, either
+your own or one from an [ab initio calculation](abinitio.md#anharmonic-constants). A `ForceField` offers two
+ways to its levels:
+
+| Method | What it does | Use it |
+|---|---|---|
+| `perturbation()` | Second-order perturbation theory, with resonances diagonalised | Fundamentals, $x_{rs}$, constants for a fit |
+| `variational(quanta)` | Diagonalises Watson's full rotation–vibration Hamiltonian in products of harmonic oscillators | Overtones, strong mixing, line lists |
+
+```python
+from specnu.abinitio import Molecule, run
+
+water = Molecule.from_xyz("""3
+
+O 0 0 0.12
+H 0 0.76 -0.47
+H 0 -0.76 -0.47
+""")
+res = run(water, "hf", "sto-3g", optimize=True, anharmonic=True)
+field = res.anharmonic.field
+var = field.variational(8)                       # up to 8 quanta shared by all modes
+print(var.position((1, 0, 0)), var.position((2, 0, 0)))    # cm-1 above the ground state
+print(var.band_intensities(5))                   # km/mol from the ground state
+j1 = var.levels(1)                               # rovibrational levels of J = 1
+lines = var.line_list(jmax=4, temperature=296, count=15)
+print(len(lines["nu"]), lines["intensity"].max())          # cm-1, cm/molecule
+```
+
+The Hamiltonian is
+
+$$H = \sum_{\alpha\beta}(J_\alpha-\pi_\alpha)M_{\alpha\beta}(J_\beta-\pi_\beta)
++ \tfrac12\sum_r\omega_r p_r^2 + V - \tfrac14\sum_\alpha M_{\alpha\alpha},$$
+
+where $M$ is the inverse inertia tensor as a function of the vibrations (in cm⁻¹) and $\pi$ the vibrational
+angular momentum. Rotation is added by combining the lowest `count` vibrational states with the rotor
+functions. Raise `quanta` and `count` until the levels stop moving. `count` must reach well above the states of
+interest, because rotation mixes in higher ones.
+
+A quartic polynomial can drop below its minimum far from equilibrium. If the basis reaches such a region the
+levels are meaningless, and specnu stops with a message; use fewer quanta or `perturbation()`.
+
+**Adjust to measured bands.** `refine` changes the harmonic wavenumbers so that the calculated origins
+agree with observed ones and keeps the calculated anharmonic part:
+
+```python
+from specnu.rovib.polyatomic import refine
+
+better, left = refine(field, {(1, 0, 0): 1594.75, (0, 1, 0): 3657.05, (0, 0, 1): 3755.93}, prior=0.3)
+print(better.omega, left)                        # new wavenumbers, observed - calculated
+```
+
+(The start is far off here, because STO-3G is crude; the default `prior=0.03` suits good calculations.)
+
+**Distortion constants.** `specnu.rovib.distortion.constants(field, "A")` gives the quartic and sextic constants
+of Watson's reductions, by canonical transformations of the classical Hamiltonian that are correct to leading order.
+
+## Vibronic bands: Franck–Condon factors
+
+The strengths of the vibrational bands of an electronic transition follow from the overlap of the vibrational
+states. `specnu.rovib.franck_condon` calculates them for two harmonic states whose geometry, wavenumbers and
+normal modes all differ:
+
+```python
+from specnu.rovib.franck_condon import FranckCondon
+
+fc = FranckCondon([300.0, 700.0], [350.0, 650.0], K=[0.2, 0.1])   # lower and upper state
+bands = fc.bands(origin=20000.0, quanta=10)
+for position, strength, label in zip(bands.position[:3], bands.intensity, bands.labels()):
+    print(round(position, 1), round(strength, 4), label)
+print(round(bands.covered, 4))                   # 1 if enough quanta were included
+```
+
+`K` is the displacement of the minimum along the modes of the upper state in $u^{1/2}$ Å, `J` the Duschinsky matrix
+that mixes the modes. `from_results(lower, upper)` takes both from two ab initio calculations, for example of a
+molecule and its cation, and returns the position of the 0–0 band too. `bands(temperature=...)` adds hot bands, and
+`spectrum(x, width)` draws the progression.
+
+## Other functions
 
 | Function | Purpose |
 |---|---|
@@ -263,6 +342,7 @@ Other useful functions:
 | `Triatomic.radau_levels(...)` | $J = 0$ levels in Radau coordinates, the independent check |
 | `Triatomic.direct_levels(grid, J)` | $J > 0$ without contraction, for small grids |
 | `vpt2.anharmonic(omega, phi3, phi4, B, zeta)` | VPT2 constants $x_{rs}$ from a quartic force field, with Fermi-resonance flags |
+| `polyatomic.force_field(...)` | A `ForceField` from force constants, geometry and normal modes |
 | `vpt2.diatomic(potential, mu)` | $\omega_e$, $\omega_e x_e$, $\alpha_e$ from the derivatives of a curve |
 
 ## Accuracy and convergence
@@ -303,7 +383,14 @@ Other useful functions:
 | Line strengths in a rotated frame | Unchanged to $10^{-9}$ |
 | VPT2 | $x_{11} = -\omega_e x_e$ exactly for Morse; triatomic fundamentals within 2 cm⁻¹ of the variational ones |
 
-The tests are in `tests/test_rovib.py` and `tests/test_rovib_triatomic.py`. Set `SPECNU_SLOW=1` to
+| Second-order effective Hamiltonian against the closed formulas for $x_{rs}$ | $10^{-9}$ cm⁻¹ |
+| VPT2 against variational levels, masses 16 and 256 times larger | Error falls as the square of the small parameter |
+| Variational polyatomic levels against the exact kinetic operator in bond coordinates ($J = 0$ and 2, heavy water-like molecule) | Within $5\times10^{-3}$ cm⁻¹ |
+| $\alpha_r$ against variational $J = 1$ and 2, bent and linear molecules | Within 3–5 % of each constant |
+| Sextic constants against classical trajectories | Error of the precession falls as $J^6$, and as $J^4$ without them |
+| Franck–Condon factors | Poisson distribution, numerical integrals ($10^{-9}$), sum rule |
+
+The tests are in `tests/test_polyatomic.py`, `tests/test_franck_condon.py`, `tests/test_rovib.py` and `tests/test_rovib_triatomic.py`. Set `SPECNU_SLOW=1` to
 run the larger triatomic grids.
 
 ## Limitations
@@ -317,9 +404,11 @@ run the larger triatomic grids.
   symmetry classification covers XY₂ (C₂ᵥ) in the bisector frame. Linear molecules and large-amplitude
   motion through linearity are not handled. In the electronic mode both states must use the same
   grid.
-- VPT2: anharmonicity constants and fundamentals. Vibration–rotation constants $\alpha_r$ are
-  given for diatomics only, and Fermi resonances are flagged but not diagonalised.
-- No polyatomics beyond three atoms.
+- Polyatomics: one minimum and a quartic force field in normal coordinates. Large-amplitude motions
+  are treated by the models of [Large-amplitude motions](large-amplitude.md) instead. The method is
+  practical up to about 5 or 6 atoms; the limits are 6000 vibrational functions and matrices of dimension 6000.
+- Polyatomic line lists carry no nuclear-spin weights.
+- Franck–Condon factors: harmonic states, and a transition dipole that does not depend on the geometry.
 
 ## References
 
@@ -333,3 +422,7 @@ run the larger triatomic grids.
 - B. R. Johnson, W. P. Reinhardt, *J. Chem. Phys.* **85**, 4538 (1986); J. Tennyson et al., *Comput. Phys. Commun.* **163**, 85 (2004): Radau coordinates, sequential diagonalisation.
 - J. C. Light, T. Carrington Jr., *Adv. Chem. Phys.* **114**, 263 (2000): DVR review.
 - I. M. Mills, in *Molecular Spectroscopy: Modern Research* (1972); V. Barone, *J. Chem. Phys.* **122**, 014108 (2005): VPT2.
+- J. K. G. Watson, *Mol. Phys.* **15**, 479 (1968) and **19**, 465 (1970): the rotation–vibration Hamiltonian.
+- M. R. Aliev, J. K. G. Watson, in *Molecular Spectroscopy: Modern Research*, vol. III (1985): sextic constants.
+- J. M. L. Martin et al., *J. Chem. Phys.* **103**, 2589 (1995): the test for Fermi resonances.
+- T. E. Sharp, H. M. Rosenstock, *J. Chem. Phys.* **41**, 3453 (1964): Franck–Condon factors.

@@ -2,7 +2,7 @@
 
 A *model* turns the constants of a molecule into energy levels and line strengths. Choose it in the
 **Model** menu of the app, or by its id in Python, for example `Session("symmetric-top")`. specnu
-has 30 models. This page lists them all, explains the conventions they share, and gives the
+has 43 models. This page lists them all, explains the conventions they share, and gives the
 Hamiltonians of the classic effective-Hamiltonian models. The other families have their own pages.
 
 ## Which model for my molecule?
@@ -11,17 +11,24 @@ Hamiltonians of the classic effective-Hamiltonian models. The other families hav
 |---|---|
 | Closed-shell asymmetric top (H₂O, SO₂, most organic molecules) | `asymmetric-top`; near the symmetric limit `asymmetric-top-s` |
 | Closed-shell symmetric top (CH₃F, NH₃ without inversion) | `symmetric-top` |
+| NH₃ and other XY₃ molecules with resolved inversion doubling | `symmetric-top-inversion` |
+| Molecule with a methyl rotor (acetaldehyde) | `internal-rotor` |
 | Tetrahedral spherical top (CH₄, SiH₄, CF₄) | `spherical-top` or `spherical-top-f2` |
+| Octahedral spherical top (SF₆, UF₆) | `spherical-top-oh` or `spherical-top-oh-f1u` |
+| CH₄-like or SF₆-like molecules with interacting bands | `spherical-top-polyad`, `spherical-top-oh-polyad` |
 | Closed-shell linear molecule (CO, OCS, HCN, C₃) | `linear-singlet` |
 | Radical with one unpaired electron | `spin-rotation`, or `spin-rotation-c1` without a plane of symmetry |
 | Linear radical (OH, NO, CN) | `linear-doublet` |
 | Triplets and higher spins (O₂, triplet carbenes) | `linear-multiplet`, `asymmetric-multiplet` |
 | Methoxy and other ²E symmetric tops | `symmetric-top-e` |
 | Two close electronic states (alkoxy radicals) | `coupled-states` |
+| Perturbed electronic states of a diatomic (²Σ ~ ²Π, singlet ~ triplet) | `linear-coupled` |
 | Resolved nuclear quadrupole hyperfine structure | `asymmetric-top-quadrupole` (one nucleus), `asymmetric-top-hyperfine` or `linear-hyperfine` (up to three) |
+| Hyperfine structure of a radical | `linear-hyperfine-open`, `asymmetric-top-radical-hyperfine` |
 | Molecules in an electric or magnetic field | `asymmetric-top-field`, `linear-field`, `linear-doublet-field` |
 | Raman or two-photon spectra | `linear-raman`, `symmetric-top-raman`, `asymmetric-top-raman` |
-| Bands perturbed by Fermi or Coriolis resonance | `linear-polyad`, `symmetric-top-polyad` |
+| Bands perturbed by Fermi or Coriolis resonance | `linear-polyad`, `symmetric-top-polyad`, `asymmetric-top-polyad` |
+| Atoms and atomic ions | `atom`, `atom-field` |
 | A diatomic or triatomic molecule from its potential | `diatomic-morse` and the other `diatomic-…` models, `triatomic-pes` |
 
 ## All models
@@ -40,6 +47,15 @@ equation on a potential-energy curve or surface.
 | `linear-singlet` | [Linear molecule, singlet states](#linear-molecule-singlet-states) | Σ, Π, Δ states and bending levels, with e/f doubling |
 | `spherical-top` | [Spherical top (Td), ground state](spherical-tops.md) | Tetrahedral tensor splittings and the pure rotational spectrum |
 | `spherical-top-f2` | [Spherical top (Td), ground state and F2 fundamental](spherical-tops.md) | A triply degenerate fundamental such as CH₄ ν₃ or ν₄ |
+| `spherical-top-oh` | [Spherical top (Oh), ground state](spherical-tops.md#octahedral-molecules-xy6) | XY₆ ground-state levels and isotropic Raman bands |
+| `spherical-top-oh-f1u` | [Spherical top (Oh), ground state and F1u fundamental](spherical-tops.md#octahedral-molecules-xy6) | An F1u fundamental such as SF₆ ν₃ |
+
+**Large-amplitude motion**
+
+| Id | Name in the menu | Use |
+|---|---|---|
+| `symmetric-top-inversion` | [Symmetric top with inversion (NH3)](large-amplitude.md#symmetric-top-with-inversion) | Inversion, rotation–inversion and vibration–inversion spectra of XY₃ molecules |
+| `internal-rotor` | [Asymmetric top with a methyl internal rotor](large-amplitude.md#asymmetric-top-with-a-methyl-internal-rotor) | A and E levels of a molecule with one threefold rotor, in the rho-axis system |
 
 **Molecules with electron spin**
 
@@ -51,6 +67,8 @@ equation on a potential-energy curve or surface.
 | `linear-doublet` | [Linear molecule, doublet states](#linear-molecule-doublet-states) | ²Σ, ²Π, ²Δ states with spin-orbit coupling and Λ doubling |
 | `asymmetric-multiplet` | [Asymmetric top, any spin](#asymmetric-top-any-spin) | Triplets and higher multiplicities, with spin-spin coupling |
 | `linear-multiplet` | [Linear molecule, any spin](#linear-molecule-any-spin) | Linear molecules with S ≥ 1, such as O₂ |
+| `linear-multiplet-m1` | [Linear molecule, any spin, magnetic dipole transitions](molecule-types.md#magnetic-dipole-spectra-of-linear-molecules) | The microwave and far-infrared lines of O₂ |
+| `linear-coupled` | [Linear molecule, interacting electronic states](molecule-types.md#interacting-electronic-states-of-linear-molecules) | Perturbations between up to three states of any spin and Λ |
 | `symmetric-top-e` | [Symmetric top, doublet E state](#symmetric-top-doublet-e-state) | Methoxy-type ²E radicals |
 
 **Hyperfine structure**
@@ -60,6 +78,8 @@ equation on a potential-energy curve or surface.
 | `asymmetric-top-quadrupole` | [Asymmetric top, quadrupole hyperfine](#asymmetric-top-quadrupole-hyperfine) | One quadrupolar nucleus, first order |
 | `asymmetric-top-hyperfine` | [Asymmetric top, hyperfine structure of up to 3 nuclei](molecule-types.md#hyperfine-structure-of-several-nuclei) | Quadrupole, spin-rotation and spin-spin coupling of up to three nuclei |
 | `linear-hyperfine` | [Linear molecule, hyperfine structure of up to 3 nuclei](molecule-types.md#hyperfine-structure-of-several-nuclei) | The same for linear molecules |
+| `linear-hyperfine-open` | [Linear molecule, any spin, hyperfine structure of one nucleus](molecule-types.md#open-shell-linear-molecules-with-hyperfine-structure) | OH, NO, CN and other open shells: Frosch–Foley constants, quadrupole coupling |
+| `asymmetric-top-radical-hyperfine` | [Asymmetric-top radical, hyperfine structure of one nucleus](molecule-types.md#asymmetric-top-radicals-with-hyperfine-structure) | Fermi contact, dipolar, quadrupole and spin-rotation coupling in HO₂, NH₂, … |
 
 **Electric and magnetic fields**
 
@@ -83,6 +103,16 @@ equation on a potential-energy curve or surface.
 |---|---|---|
 | `linear-polyad` | [Linear molecule, interacting vibrational states](molecule-types.md#rovibrational-polyads) | Up to three states with Fermi and Coriolis coupling, ℓ-type doubling, Herman–Wallis factors |
 | `symmetric-top-polyad` | [Symmetric top, interacting vibrational states](molecule-types.md#rovibrational-polyads) | A and E states with Fermi and Coriolis coupling |
+| `spherical-top-polyad` | [Spherical top (Td), interacting vibrational states](spherical-tops.md#interacting-vibrational-states-polyads) | Up to four states of any species, such as ν₂ and ν₄ of CH₄ |
+| `spherical-top-oh-polyad` | [Spherical top (Oh), interacting vibrational states](spherical-tops.md#interacting-vibrational-states-polyads) | The same for octahedral molecules |
+| `asymmetric-top-polyad` | [Asymmetric top, interacting vibrational states](molecule-types.md#asymmetric-top-polyads) | Up to three states with Fermi and a-, b-, c-type Coriolis coupling |
+
+**Atoms**
+
+| Id | Name in the menu | Use |
+|---|---|---|
+| `atom` | [Atom, fine and hyperfine structure](molecule-types.md#atoms) | LS terms with electric and magnetic dipole lines |
+| `atom-field` | [Atom in a magnetic field (M resolved)](molecule-types.md#atoms) | Zeeman and Paschen–Back effect |
 
 **From a potential-energy curve or surface**
 
@@ -266,14 +296,18 @@ $\Delta\Lambda = \pm 1$; $\mu_c$ is not used. Add one [band](#several-bands) for
 
 ### Spherical tops
 
-Molecules such as CH₄, SiH₄ and CF₄. Two models, described in full on [their own page](spherical-tops.md):
+Molecules such as CH₄, SiH₄ and CF₄ ($T_d$) or SF₆ ($O_h$). The models are described in full on
+[their own page](spherical-tops.md):
 
 - `spherical-top`: the ground vibrational state, with the tetrahedral splitting terms $D_t$, $H_{4t}$ and $H_{6t}$.
   In rotational mode it gives the weak pure-rotation spectrum.
 - `spherical-top-f2`: a triply degenerate (F₂) fundamental such as ν₃ or ν₄, with Coriolis coupling $B\zeta$
   and the rank-2 tensor terms.
+- `spherical-top-oh` and `spherical-top-oh-f1u`: the same for octahedral molecules, with $g$ and $u$ levels,
+  their own selection rules and spin weights.
+- `spherical-top-polyad` and `spherical-top-oh-polyad`: up to four interacting vibrational states.
 
-Levels are labelled by $J$, the tetrahedral species $C$ (A1, A2, E, F1, F2) and a counter $n$.
+Levels are labelled by $J$, the cubic species $C$ (A1, A2, E, F1, F2) and a counter $n$.
 
 ## Molecules with electron spin
 
@@ -474,11 +508,15 @@ classes, and each class has a weight, 1 at the start:
 
 | Models | Classes |
 |---|---|
-| Asymmetric tops (both reductions, hyperfine, field and Raman versions), Doublet with spin-rotation | Ka and Kc even or odd: ee, eo, oe, oo |
+| Asymmetric tops (both reductions, hyperfine, radical hyperfine, field and Raman versions), Doublet with spin-rotation | Ka and Kc even or odd: ee, eo, oe, oo |
+| Asymmetric top, interacting vibrational states | ee, eo, oe, oo in a totally symmetric state; the species of the other states (`sym1` to `sym3`) move their classes |
 | Symmetric top, A or E state; Symmetric top, Raman | A1, A2 and E levels |
 | Symmetric top, doublet E state | A1 and A2 levels, E levels |
-| Spherical tops | A, E and F levels; set to the CH₄ values 5 : 2 : 3 when the model is chosen |
-| Linear molecules (singlet, doublet, any spin, field, polyad) | Total parity + and − |
+| Symmetric top with inversion | A1, A2 and E levels; set to the NH₃ values 0 : 4 : 1 when the model is chosen |
+| Asymmetric top with a methyl internal rotor | A and E levels; they weigh the same for CH₃ |
+| Spherical tops (Td) | A, E and F levels; set to the CH₄ values 5 : 2 : 3 when the model is chosen |
+| Spherical tops (Oh) | A1, A2, E and F levels; set to the SF₆ values 2 : 10 : 8 : 6 when the model is chosen |
+| Linear molecules (singlet, doublet, any spin, magnetic dipole, field, polyad, interacting electronic states, any spin with hyperfine structure) | Total parity + and − |
 | Linear molecule, hyperfine and Raman; diatomic models from a potential | Even and odd J |
 | Triatomic from a potential | Symmetric or antisymmetric under exchange of the end atoms |
 | Doublet, no symmetry; Two coupled doublet states; Asymmetric top, any spin; Symmetric top polyad | None: without symmetry no level has a class |

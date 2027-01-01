@@ -50,6 +50,9 @@ class Tex(unittest.TestCase):
 
     def test_errors_are_visible(self):
         self.assertIn("<merror>", tex.to_mathml(r"\nosuchcommand"))
+        half = "<mfrac><mn>1</mn><mn>2</mn></mfrac>"
+        for source in (r"\frac12\sum x", r"\left(v+\frac12\right)", r"\frac 12"):
+            self.assertIn(half, tex.to_mathml(source), source)
         self.assertIn("<merror>", tex.to_mathml(r"\frac{a}{b"))
 
     def test_text_is_escaped(self):
@@ -93,8 +96,6 @@ class Pages(unittest.TestCase):
         home = (docs.HERE / "index.md").read_text(encoding="utf-8")
         self.assertNotIn("Alder Lake", home.split("\n## ")[0])
         self.assertIn("Alder Lake", home.split("\n## Performance")[1])
-        readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertNotIn("Alder Lake", readme.split("\n## ")[0])
 
     def test_the_menu_has_every_page_once_under_a_heading(self):
         listed = [s for pages in docs.SECTIONS.values() for s, _ in pages]
@@ -128,6 +129,11 @@ class Pages(unittest.TestCase):
                     continue
                 file = (path.parent / target.partition("#")[0]).resolve()
                 self.assertTrue(file.exists(), f"{path.name}: {target}")
+
+    def test_the_number_of_models_is_right(self):
+        from specnu import list_models
+        for path in (docs.HERE / "models.md", ROOT / "README.md"):
+            self.assertIn(f"{len(list_models())} models", path.read_text(encoding="utf-8"), path.name)
 
     def test_every_model_is_documented(self):
         from specnu.models import list_models

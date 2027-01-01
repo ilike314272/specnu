@@ -214,4 +214,5 @@ def triatomic(tri, step: float = 0.02) -> tuple[VPT2, dict]:
         for s in range(3):
             zeta[:, r, s] = np.cross(l3[:, :, r], l3[:, :, s]).sum(0)
     res = anharmonic(omega, phi3, phi4, B, zeta)
-    return res, {"omega": omega, "B": B, "zeta": zeta, "phi3": phi3, "phi4": phi4, "modes": L}
+    return res, {"omega": omega, "B": B, "zeta": zeta, "phi3": phi3, "phi4": phi4, "modes": L,
+                 "coords": X0, "masses": np.asarray(m)}

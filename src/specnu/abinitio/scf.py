@@ -245,7 +245,7 @@ def run_scf(molecule, basis="sto-3g", method: str = "rhf", *, functional=None, g
         from .dft import XC
         if functional is None:
             raise InputError("Kohn-Sham needs a functional, for example 'b3lyp'.")
-        xc = XC(functional, molecule, basis, grid)
+        xc = XC(functional, molecule, basis, grid, native=native)
         a_x = xc.exact_exchange
     S, H = ints.S, ints.H
     X = orthogonalizer(S)

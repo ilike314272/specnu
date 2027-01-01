@@ -13,13 +13,16 @@ optimises the geometry, computes harmonic frequencies, and turns the result into
   ($\Delta_J$, $\Delta_{JK}$, $\Delta_K$, $\delta_J$, $\delta_K$, named `DJ`, `DJK`, `DK`, `dJ`,
   `dK` in specnu) and S reduction ($D_J$, $D_{JK}$, $D_K$, $d_1$, $d_2$);
 - harmonic vibrational wavenumbers, normal modes and infrared intensities;
+- with one more option, [anharmonic constants](#anharmonic-constants): the cubic and quartic force
+  field, fundamentals, overtones, $x_{rs}$, the vibration–rotation constants $\alpha_r$, ground-state
+  constants $A_0$, $B_0$, $C_0$ and sextic distortion constants;
 - the same constants for any isotopologue, without a new electronic-structure calculation.
 
 These numbers are a starting point for assigning and fitting a measured spectrum: load them
 into a project, simulate, compare with the data, and let the fit refine them.
 
 Everything is written in Python with numpy and scipy; no external quantum-chemistry program is
-needed. An optional compiled kernel makes the two-electron integrals much faster (see
+needed. Optional compiled kernels make it much faster (see
 [Speed](#speed)).
 
 ## In the app
@@ -42,6 +45,7 @@ Click **Ab initio…** in the top bar to open the dialog.
 | **Target state** | **Ground** or **Excited** state of the selected band, which receives the constants. Only **Ground** in rotational mode |
 | **Optimize geometry** | Minimise the energy first. Recommended: constants at a non-optimised geometry mean little |
 | **Harmonic frequencies** | Needed for the infrared intensities and the distortion constants. Several times slower |
+| **Anharmonic constants (VPT2)** | Anharmonic fundamentals, vibration–rotation and ground-state constants. Includes the harmonic frequencies, and needs many more energies: use it for small molecules |
 
 A line under the options shows the number of atoms and basis functions, or what is wrong with the
 input.
@@ -55,6 +59,12 @@ one calculation runs at a time.
 $\kappa$, the inertial defect, $A$, $B$, $C$ in the units of the page and in MHz, the dipole
 components $\mu_a$, $\mu_b$, $\mu_c$, the quartic distortion constants in the A and S reductions,
 the optimised geometry, the harmonic frequencies with their infrared intensities, and any warnings.
+With **Anharmonic constants (VPT2)** it also shows the anharmonic fundamentals, $A_0$, $B_0$, $C_0$
+beside the equilibrium values, the constants $\alpha$ and $x$, the sextic distortion constants, the
+positions of overtones and combinations, and the resonances found. **Set up this band** beside a
+fundamental simulates that band: it sets **Te**, the constants of both vibrational states and the
+transition dipole in one step. The list next to **Use these constants** chooses between the
+ground-state ($B_0$) and the equilibrium ($B_e$) values, or those of a state with one quantum in a mode.
 Changing **Isotopes** afterwards updates the results without a new calculation.
 
 **Use these constants** writes $A$, $B$, $C$, the quartic constants and the dipole components into
@@ -88,7 +98,7 @@ print(round(c["A"], 3), round(c["B"], 3), round(c["C"], 3), round(c["mu_b"], 3))
 ```
 
 STO-3G is fast but crude. For useful starting constants use, for example,
-`method="b3lyp", basis="6-31g*"` (about 40 seconds for water) or MP2 with a triple-zeta basis set;
+`method="b3lyp", basis="6-31g*"` (about one second for water, one minute without the compiled code) or MP2 with a triple-zeta basis set;
 see [Accuracy](#accuracy).
 
 From the command line:
@@ -179,6 +189,7 @@ run(mol, "hf", basis)
 |---|---|---|
 | `optimize` | `False` | Minimise the energy first |
 | `frequencies` | `False` | Hessian, harmonic frequencies, IR intensities, distortion constants |
+| `anharmonic` | `False` | Everything under [Anharmonic constants](#anharmonic-constants); includes `frequencies` |
 | `convergence` | `"normal"`, or `"tight"` with frequencies | Optimisation thresholds, see below |
 | `grid` | `3` | DFT integration grid, level 1–5 or `(radial, angular)` points |
 | `gradient` | `"analytic"` | `"numeric"` for central differences (always used for MP2) |
@@ -201,6 +212,7 @@ run(mol, "hf", basis)
 | `dipole_au` | Dipole moment about the centre of mass in atomic units |
 | `point_group` | Schoenflies symbol, for example `C2v` |
 | `vibrations` | `frequencies` (cm⁻¹; imaginary ones negative), `intensities` (km/mol), `modes_mw`, `displacements()`, `zpe()` |
+| `anharmonic` | The anharmonic force field and its constants, see [Anharmonic constants](#anharmonic-constants) |
 | `summary()` | A readable report |
 | `spectroscopy(isotopes)` | All spectroscopic numbers of the parent or an isotopologue |
 | `constants(units, isotopes, reduction)` | A dict for the asymmetric-top model |
@@ -229,6 +241,83 @@ only with your own estimates of the changes.
 
 Linear molecules are refused by `apply_to_session`: their $B$ and $D$ (printed by `summary()`)
 belong in a linear-molecule model.
+
+## Anharmonic constants
+
+Harmonic wavenumbers are typically 3–5 % above the observed band origins, and equilibrium constants
+$B_e$ differ from the measured $B_0$ by about 1 %. `anharmonic=True` removes both of these systematic
+differences. It displaces the molecule along pairs of normal coordinates, takes the cubic and quartic force
+constants from the gradients, and applies second-order vibrational perturbation theory (VPT2).
+
+```python
+res = run(mol, method="hf", basis="sto-3g", optimize=True, anharmonic=True)
+a = res.anharmonic
+print(a.fundamentals)                      # cm-1, compare with res.vibrations.frequencies
+print(a.rotational())                      # A0, B0, C0 in cm-1
+print(a.rotational([1, 0, 0]))             # the constants of the state v1 = 1
+print(a.distortion())                      # quartic and sextic constants, Watson A reduction
+print(a.perturbation.x)                    # the matrix x_rs
+```
+
+On the command line the option is `--anharmonic`. Modes are numbered by increasing harmonic wavenumber,
+which is not always the numbering of the literature: $\nu_1$ here is the bend of water, its $\nu_2$.
+
+| What | Where | Unit |
+|---|---|---|
+| Fundamentals, overtones, combinations | `a.fundamentals`, `a.perturbation.bands()` | cm⁻¹ |
+| Anharmonicity constants $x_{rs}$ | `a.perturbation.x` | cm⁻¹ |
+| $\alpha_r^A, \alpha_r^B, \alpha_r^C$ | `a.field.mean_alpha()` | cm⁻¹ |
+| Constants of any vibrational state | `a.rotational(v)` | cm⁻¹ |
+| $\Phi_J, \Phi_{JK}, \Phi_{KJ}, \Phi_K, \phi_J, \phi_{JK}, \phi_K$ | `a.distortion()` as `HJ` … `hK`; `a.distortion("S")` for the S reduction | cm⁻¹ |
+| Coriolis constants $\zeta^\alpha_{rs}$ | `a.field.zeta` | – |
+| Force constants $\phi_{rst}$, $\phi_{rstu}$ | `a.field.phi3`, `a.field.phi4` | cm⁻¹ |
+| Resonances found | `a.to_dict()["resonances"]` | |
+
+**Use them in a simulation.** `res.apply_to_session(session, ground=True)` writes the ground-state constants
+instead of the equilibrium ones. `apply_band_to_session` sets up a whole fundamental band: the origin, the
+constants of both states and the transition dipole.
+
+```python
+session = Session()
+res.apply_band_to_session(session, 1)      # the bending fundamental of water
+session.update({"params": {"temperature": 300, "jmax": 12}})
+print(round(session.state["te"]), len(session.spectrum().freq) > 500)
+```
+
+**The formulas.** In dimensionless normal coordinates $y_r$ the potential is
+
+$$V = \tfrac12\sum_r\omega_r y_r^2 + \tfrac16\sum_{rst}\phi_{rst}\,y_ry_sy_t
++ \tfrac1{24}\sum_{rstu}\phi_{rstu}\,y_ry_sy_ty_u,$$
+
+the levels are
+
+$$G(v) = \sum_r\omega_r\left(v_r+\tfrac12\right)
++ \sum_{r\le s}x_{rs}\left(v_r+\tfrac12\right)\left(v_s+\tfrac12\right),$$
+
+and the rotational constants are $B_v = B_e - \sum_r\alpha_r^B\left(v_r+\tfrac12\right)$, with
+
+$$-\alpha_r^b = 3B_b\sum_a (R_r^{ba})^2 + B_b\sum_s\frac{R_s^{bb}\phi_{rrs}}{\omega_s}
++ \frac{2B_b^2}{\omega_r}\sum_{s\ne r}(\zeta^b_{rs})^2\,\frac{3\omega_r^2+\omega_s^2}{\omega_r^2-\omega_s^2}.$$
+
+$R_r = \tfrac12 I^{-1/2}(\partial I/\partial y_r)I^{-1/2}$ tells how the vibration changes the moments of
+inertia. The three terms are the average over the vibration, the shift of the mean geometry by the cubic
+force field, and the Coriolis coupling.
+
+- **Resonances.** If $2\omega_r\approx\omega_s$ or $\omega_r+\omega_s\approx\omega_t$ (Fermi resonance),
+  perturbation theory fails for those states. specnu finds such cases with the test of Martin and co-workers,
+  leaves the resonant terms out of the sums and diagonalises them. The matrix $x_{rs}$ is then the one without
+  them. Close modes coupled by rotation (Coriolis resonance, within 50 cm⁻¹) are left out of $\alpha_r$ and reported;
+  fit such bands together with `asymmetric-top-polyad`.
+- **Linear molecules, symmetric and spherical tops** need nothing special: the levels are found by
+  diagonalisation, so degenerate modes stay degenerate and overtones split as they should. For degenerate
+  modes $\alpha_r$ is the mean of the components.
+- **Cost.** $2n(n+1)+1$ gradients for $n$ vibrations: 25 for water, 85 for formaldehyde. They run on all
+  P-cores. MP2 needs energies at more points instead.
+- **Numerical error.** `a.spread` is the largest difference between two ways to the same force constant;
+  a few cm⁻¹ or less is normal. With DFT use `grid=4` or `5`: noise of the grid grows in higher derivatives.
+
+Levels without perturbation theory, for any molecule, come from the same force field; see
+[Polyatomic molecules](rovibrational.md#polyatomic-molecules-from-a-force-field).
 
 ## What is calculated, and how
 
@@ -381,9 +470,10 @@ same scale factors to isotopologues.
 
 ## Limitations
 
-- **No vibration–rotation corrections.** The constants are equilibrium ($A_e$, $B_e$, $C_e$), not
-  ground-state ($A_0$, $B_0$, $C_0$) values. Anharmonic (VPT2) constants, the
-  vibration–rotation constants $\alpha_i$ and sextic distortion constants are not computed.
+- **Anharmonic constants are second-order.** They describe small vibrations about one minimum.
+  Inversion, internal rotation and other large motions need the models of
+  [Large-amplitude motions](large-amplitude.md). Anharmonic constants belong to the isotopologue that
+  was calculated: run `mol.isotopologue({1: 2})` for another one.
 - **Memory.** All two-electron integrals are kept in memory: $8n^4$ bytes for $n$ basis
   functions (0.8 GB for 100 functions). The default limit is 4 GB; set
   `SPECNU_ABINITIO_MEMORY_GB` to change it. This limits calculations to roughly 10–15 atoms with
@@ -399,36 +489,36 @@ same scale factors to isotopologues.
 
 ## Speed
 
-The two-electron integrals dominate the time. They are computed in numpy by default, or by a
-compiled C++ kernel (Windows x64, AVX2, all cores), which computes them 30–300 times faster:
+The integrals, the Coulomb and exchange matrices, the work on the DFT grid and the gradients are
+calculated in numpy, or by compiled C++ kernels (Windows x64, AVX2, all cores), which make a whole calculation
+20 to 800 times faster (see [Benchmarks](benchmarks.md)):
 
 ```
 python -m specnu.abinitio.native.build
 ```
 
 This writes `specnu_abinitio.dll` next to the sources. It is used automatically when present;
-both versions give the same integrals to 10⁻¹² and the tests compare them.
+both versions give the same integrals to about 10⁻¹², and the tests compare them. The results do not depend
+on the number of threads.
 
 | Environment variable | Effect |
 |---|---|
-| `SPECNU_ABINITIO_NATIVE=0` | Do not use the compiled kernel (`SPECNU_NATIVE=0` also switches it off) |
-| `SPECNU_ABINITIO_THREADS` | Number of threads of the compiled kernel (default: all logical processors) |
+| `SPECNU_ABINITIO_NATIVE=0` | Do not use the compiled kernels (`SPECNU_NATIVE=0` also switches them off) |
+| `SPECNU_ABINITIO_THREADS` | Number of threads of the compiled kernels (default: all logical processors) |
 | `SPECNU_ABINITIO_MEMORY_GB` | Largest size of the two-electron integrals in memory (default 4) |
 
-Typical times with the compiled kernel on a 20-thread desktop computer:
+Typical times with the compiled kernels on a 20-thread desktop computer:
 
 | Calculation | Basis functions | Time |
 |---|---|---|
-| H₂O HF/STO-3G, optimisation + frequencies | 7 | 2 s |
-| H₂O B3LYP/6-31G*, optimisation + frequencies | 19 | 40 s (85 s without the kernel) |
-| H₂CO HF/6-31G*, optimisation + frequencies | 34 | 40 s |
-| H₂CO B3LYP/cc-pVDZ, optimisation + frequencies | 38 | 3 min |
-| C₆H₆ HF/6-31G*, single point | 102 | 6 s |
-| C₆H₆ B3LYP/6-31G*, single point | 102 | 16 s |
+| H₂O HF/STO-3G, optimisation + frequencies | 7 | 0.1 s |
+| H₂O B3LYP/6-31G*, optimisation + frequencies | 19 | 0.8 s |
+| H₂CO HF/6-31G*, optimisation + frequencies | 34 | 0.5 s |
+| H₂CO B3LYP/cc-pVDZ, optimisation + frequencies | 38 | 3 s |
+| C₆H₆ HF/6-31G*, single point | 102 | 0.3 s |
+| C₆H₆ B3LYP/6-31G*, single point | 102 | 0.8 s |
 
-Frequencies need $6N$ gradients for $N$ atoms, so they cost more than the optimisation. For
-DFT, the grid work (in numpy, using BLAS) and the one-electron derivative integrals take most
-of the remaining time.
+Frequencies need $6N$ gradients for $N$ atoms, so they cost more than the optimisation.
 
 ## For developers
 
@@ -439,7 +529,7 @@ The package lives in `src/specnu/abinitio/`:
 | `molecule.py`, `elements.py`, `constants.py` | Input, isotopic masses, CODATA 2018 constants |
 | `basis.py` | Shells, normalisation, Cartesian-to-pure transformation, basis-set files |
 | `integrals.py` | McMurchie–Davidson integrals and their derivatives (numpy) |
-| `engine.py` | Integrals of one geometry; chooses the compiled kernel or numpy |
+| `engine.py` | Integrals of one geometry; chooses the compiled kernels or numpy |
 | `scf.py` | RHF, UHF, RKS, UKS; DIIS; atomic-density start |
 | `mp2.py` | MP2 energies |
 | `functionals.py`, `dft.py` | Functionals, grids, exchange–correlation matrices and gradients |
@@ -447,17 +537,18 @@ The package lives in `src/specnu/abinitio/`:
 | `vibrations.py`, `spectroscopy.py` | Hessian, frequencies, IR; rotational and distortion constants |
 | `symmetry.py` | Point-group detection |
 | `api.py`, `__main__.py` | `run`, `Result`, the command line |
-| `native/` | `abinitio.cpp` (integrals and their gradient), `build.py`, the ctypes binding |
+| `native/` | The C++ kernels, `build.py`, the ctypes binding |
 | `data/` | Basis sets (JSON), Lebedev rules, and the scripts that made them |
 
 `data/make_basis.py` converts the Basis Set Exchange files to the small JSON format read by
 `basis.py`; `data/make_lebedev.py` computes the Lebedev rules by solving their moment
 equations. Neither is needed at run time.
 
-The tests are in `tests/test_abinitio.py` (about 30 s with the compiled kernel, 40 s without);
+The tests are in `tests/test_abinitio.py` (about 5 s with the compiled kernels, 40 s without) and, for the kernels,
+in `tests/test_abinitio_native.py`;
 `SPECNU_SLOW=1` adds the slower checks (neon at the basis-set limit, MP2 frequencies, a
 B3LYP/6-31G* optimisation of water against Gaussian's numbers). Run them with and without the
-kernel:
+kernels:
 
 ```
 python -m unittest tests.test_abinitio

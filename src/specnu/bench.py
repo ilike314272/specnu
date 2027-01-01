@@ -23,7 +23,9 @@ from pathlib import Path
 import numpy as np
 
 from . import Session, __version__, native
+from .abinitio import native as ab_native
 from .core.batch import Batch
+from .core.parallel import cores
 from .core.profile import decimate, synthesize
 from .core.simulate import line_list
 from .core.transport import sinkhorn
@@ -77,9 +79,13 @@ def _way(name):
     """Make the package use numpy, or the native code with a given number of threads."""
     fns = ("voigt_sum", "minmax", "line_list", "eigh_blocks")
     old = {k: getattr(native, k) for k in (*fns, "available")}
+    kernels, variable = ab_native._state, os.environ.get("SPECNU_ABINITIO_THREADS")
     try:
+        if name:
+            os.environ["SPECNU_ABINITIO_THREADS"] = "1" if name == WAYS[1] else str(cores())
         if name == WAYS[0]:
             native.available = lambda: False
+            ab_native._state = (None, "numpy is measured")
         elif name == WAYS[1]:
             for k in fns:
                 setattr(native, k, functools.partial(old[k], _threads=1))
@@ -89,6 +95,10 @@ def _way(name):
         _threads[0] = 0
         for k, f in old.items():
             setattr(native, k, f)
+        ab_native._state = kernels
+        os.environ.pop("SPECNU_ABINITIO_THREADS", None)
+        if variable is not None:
+            os.environ["SPECNU_ABINITIO_THREADS"] = variable
 
 
 # Invented molecules: a light frame with typical distortion and spin-rotation constants (cm^-1).
@@ -107,11 +117,19 @@ MOLECULES = {
     "symmetric-top-e": ({"E": 0, "A": 1.9, "B": .32},
                         {"E": 1, "A": 1.92, "B": .31, "Aso": -60.0, "Azt": .6}),
     "symmetric-top": ({}, {"Azeta": .6}),
+    "symmetric-top-inversion": ({"inv0": .8, "C": .3}, {"inv0": .9, "C": .3}),
+    "internal-rotor": ({"F": 7.0, "V3": 300.0}, {"F": 7.0, "V3": 250.0}),
     "asymmetric-top-s": ({"d1": -2e-8, "d2": -1e-9}, {}),
     "asymmetric-top-quadrupole": ({"chi_aa": -.004, "chi_bb-cc": .001},
                                   {"chi_aa": -.004, "chi_bb-cc": .001}),
     "spherical-top": ({"Dt": 1e-6}, {"Dt": 1e-6}),
     "spherical-top-f2": ({"Dt": 1e-6}, {"Bzeta": .1, "Dt": 1e-6}),
+    "spherical-top-oh": ({"Dt": 1e-6}, {"Dt": 1e-6}),
+    "spherical-top-oh-f1u": ({"Dt": 1e-6}, {"Bzeta": .1, "Dt": 1e-6}),
+    "spherical-top-polyad": ({"B1": .34, "Dt1": 1e-6}, {"B1": .34, "B2": .345, "Bzeta1": .15, "G2": 20.0,
+                                                        "X12": .5}),
+    "spherical-top-oh-polyad": ({"B1": .34, "Dt1": 1e-6}, {"B1": .34, "B2": .345, "Bzeta1": .15,
+                                                           "G2": 20.0, "X12": .5}),
     "asymmetric-top-hyperfine": ({"2I_1": 2, "chi_aa_1": -.004}, {"2I_1": 2, "chi_aa_1": -.004}),
     "linear-hyperfine": ({"2I_1": 2, "eQq_1": -.004}, {"2I_1": 2, "eQq_1": -.004}),
     "asymmetric-top-field": ({"muE_a": .01}, {"muE_a": .01}),
@@ -122,6 +140,21 @@ MOLECULES = {
     "asymmetric-top-raman": ({}, {}),
     "linear-polyad": ({}, {}),
     "symmetric-top-polyad": ({}, {}),
+    "asymmetric-top-polyad": ({"A1": 1.9, "B1": .34, "C1": .3},
+                              {"states": 2, "A1": 1.92, "B1": .338, "C1": .299, "A2": 1.88, "B2": .339,
+                               "C2": .298, "G2": 5.0, "Gc12": .2, "W12": 1.0}),
+    "asymmetric-top-radical-hyperfine": (_SPIN | {"mult": 2, "2I": 1, "aF": -.002, "Taa": .001},
+                                         {"mult": 2, "2I": 1, "aF": .003, "Taa": .001}),
+    "linear-coupled": ({"B1": .4, "gamma1": .01},
+                       {"states": 2, "Lambda1": 1, "Lambda2": 0, "B1": .38, "B2": .39, "Aso1": 60.0, "T2": 80.0,
+                        "SO12": 20.0, "LU12": .5}),
+    "linear-hyperfine-open": ({"mult": 2, "B": .4, "D": 1e-7, "gamma": .01, "bF": .002, "c": .001},
+                              {"mult": 2, "Lambda": 1, "B": .38, "Aso": 60.0, "a": .003, "d": .002}),
+    "linear-multiplet-m1": ({"mult": 3, "minus": 1, "B": 1.44, "lambda": 2.0, "gamma": -.01},
+                            {"mult": 3, "minus": 1, "B": 1.40, "lambda": 2.0, "gamma": -.01}),
+    "atom": ({"mult1": 2}, {"L1": 1, "mult1": 2, "odd1": 1, "A1": 11.5}),
+    "atom-field": ({"mult1": 2, "gB_L": .47, "gB_S": .93},
+                   {"L1": 1, "mult1": 2, "odd1": 1, "A1": 11.5, "gB_L": .47, "gB_S": .93}),
     "diatomic-morse": ({}, {}),
     "diatomic-dunham": ({}, {}),
     "diatomic-spf": ({}, {}),
@@ -247,6 +280,50 @@ def _fit_case(kind, jmax):
     return f"{kind}: 4 parameters", f"{len(s.simulate().lines):,} lines, 12,001 points", lambda: run()
 
 
+_GEOMETRIES = {         # angstrom
+    "water": ([8, 1, 1], [[0, 0, .1173], [0, .7572, -.4692], [0, -.7572, -.4692]]),
+    "ethanol": ([6, 6, 8, 1, 1, 1, 1, 1, 1],
+                [[-1.27, -.26, 0], [0, .56, 0], [1.13, -.32, 0], [-2.15, .39, 0], [-1.31, -.89, .89],
+                 [-1.31, -.89, -.89], [.05, 1.2, .89], [.05, 1.2, -.89], [1.93, .22, 0]])}
+
+
+def _abinitio_case(what, name, method, basis):
+    """One part of an ab initio calculation. The linear algebra of numpy uses its own threads in all columns."""
+    from .abinitio import Molecule
+    from .abinitio.basis import build
+    from .abinitio.engine import eri_final
+    from .abinitio.gradients import scf_gradient
+    from .abinitio.scf import run_scf
+    m = Molecule(*_GEOMETRIES[name], units="angstrom")
+    functions, done = build(m, basis), {}
+
+    def energy():
+        return run_scf(m, basis, "rhf") if method == "HF" else run_scf(m, basis, "rks", functional=method)
+
+    def gradient():
+        way = ab_native.available()
+        if way not in done:
+            done[way] = energy()
+        return scf_gradient(done[way])
+    integrals = what == "Two-electron integrals"
+    return (f"{what}: {name}", f"{functions.nbf} functions, {'' if integrals else method + '/'}{basis}",
+            (lambda: eri_final(functions)) if integrals else energy if what == "Energy" else gradient)
+
+
+def _grid_case(shape, k):
+    """The product of a triatomic grid Hamiltonian with several vectors."""
+    from .rovib import native as rv_native, triatomic
+    rng, n = np.random.default_rng(0), int(np.prod(shape))
+    t = [a + a.T for a in (rng.normal(size=(i, i)) for i in shape)]
+    d, x = rng.normal(size=n), rng.normal(size=(n, k))
+
+    def run():
+        if native.available() and rv_native.available():
+            return rv_native.dvr3_apply(*t, d, x, _threads=_threads[0])
+        return triatomic.product_apply(*t, d, x)
+    return "Product with a grid Hamiltonian", f"{' x '.join(map(str, shape))} points, {k} vectors", run
+
+
 def _sparse_case(n, storage):
     """Lowest 10 of a random sparse symmetric matrix, with the matrix kept in different places."""
     import scipy.sparse as sp
@@ -299,6 +376,11 @@ def cases(quick=False):
         ("linear-multiplet", 25 if big else 5, 64 if big else 4),
         ("symmetric-top-e", 12 if big else 4, 32 if big else 2)]]
     out.append((_sinkhorn_case, (256, 2048) if big else (8, 256), WAYS))
+    out += [(_abinitio_case, a, WAYS) for a in (
+        ("Two-electron integrals", "ethanol", "HF", "cc-pVDZ") if big else ("Two-electron integrals", "water", "HF", "STO-3G"),
+        *((w, m, f, b) for m, b in ((("water", "cc-pVDZ"), ("ethanol", "6-31G*")) if big else (("water", "STO-3G"),))
+          for w, f in (("Energy", "HF"), ("Gradient", "HF"), ("Energy", "B3LYP"), ("Gradient", "B3LYP"))))]
+    out.append((_grid_case, ((40, 40, 40), 10) if big else ((8, 8, 8), 2), WAYS))
     if big:
         out += [(_fit_case, ("Automatic assignment", 14), WAYS[2:]),
                 (_fit_case, ("Profile fit", 14), WAYS[2:])]
@@ -386,7 +468,7 @@ def markdown(result) -> str:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="python -m specnu.bench", description="Measure how fast "
-                                 "specnu is on this computer. Takes about 5 minutes.")
+                                 "specnu is on this computer. Takes about 8 minutes.")
     ap.add_argument("--quick", action="store_true", help="small cases only, to see that all works")
     ap.add_argument("--only", default="", metavar="TEXT", help="only cases with TEXT in the name")
     ap.add_argument("--markdown", action="store_true", help="print a Markdown table at the end")

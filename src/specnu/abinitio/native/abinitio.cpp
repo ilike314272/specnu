@@ -1,157 +1,194 @@
-// Electron-repulsion integrals and their gradient by the McMurchie-Davidson scheme.
-//
-// This is the compiled twin of specnu/abinitio/integrals.py (eri_tensor, eri_gradient) and
-// computes the same numbers: see that file for the formulas. Shells arrive as flat arrays;
-// the Python side (native/__init__.py) packs them.
-//
-//   ab_eri_tensor    all (ab|cd) over Cartesian functions, 8-fold symmetry, Schwarz screening
-//   ab_eri_gradient  sum_abcd Gamma_abcd d(ab|cd)/dR for an HF/KS two-particle density
-//
-// Work is split over shell pairs with a shared atomic counter and std::thread.
-#define NOMINMAX
+// Tables, Boys function, Hermite Coulomb integrals and the expansions of the shell pairs.
+#include "abinitio.h"
 #include <algorithm>
-#include <atomic>
 #include <cmath>
-#include <cstdint>
 #include <cstring>
-#include <thread>
-#include <vector>
-
-#define EXPORT extern "C" __declspec(dllexport)
 
 namespace {
 
-constexpr int ABI = 1;
-constexpr int LMAX = 24;                  // highest total Hermite order in a quartet
-constexpr double PI = 3.14159265358979323846;
-constexpr double T_SWITCH = 30.0;
+constexpr int ABI = 2;
 
 // ------------------------------------------------------------------ Boys function
+// Below T_MAX the function of the highest order comes from a Taylor series about the nearest point
+// of a table, sum_k F_{m+k}(T0) (T0 - T)^k / k!, whose error is below 1e-19, and the others by
+// downward recursion. Above, erf(sqrt(T)) is 1, exp(-T) < 1e-24 is left out, and the upward recursion is stable.
 
-void boys(int nmax, double t, double* f) {
-    if (t < T_SWITCH) {
-        const double e = std::exp(-t);
-        double term = 1.0 / (2 * nmax + 1), total = term;
-        for (int k = 1;; k++) {
-            term *= 2.0 * t / (2 * nmax + 2 * k + 1);
-            total += term;
-            if (term <= 1e-17 * total) break;
+constexpr int PER_UNIT = 16, TERMS = 8;
+constexpr double T_MAX = 56.0;
+constexpr int POINTS = (int)T_MAX * PER_UNIT + 1;
+constexpr int WIDTH = LMAX + TERMS + 2;   // exp(-T0), then F_0 ...
+
+struct BoysTable {
+    Doubles v;
+    BoysTable() : v((size_t)POINTS * WIDTH) {
+        for (int i = 0; i < POINTS; i++) {
+            const double t = double(i) / PER_UNIT, e = std::exp(-t);
+            double* f = v.data() + (size_t)i * WIDTH;
+            f[0] = e;
+            constexpr int top = WIDTH - 2;
+            double term = 1.0 / (2 * top + 1), total = term;
+            for (int k = 1; term > 1e-18 * total; k++) {
+                term *= 2.0 * t / (2 * top + 2 * k + 1);
+                total += term;
+            }
+            double x = total * e;
+            f[1 + top] = x;
+            for (int n = top; n > 0; n--) f[n] = x = (2.0 * t * x + e) / (2 * n - 1);
         }
-        double v = total * e;
-        f[nmax] = v;
-        for (int n = nmax; n > 0; n--) {
-            v = (2.0 * t * v + e) / (2 * n - 1);
-            f[n - 1] = v;
+    }
+};
+
+// made at the first use, not when the DLL is loaded: this file is compiled for AVX2
+const double* boys_table() {
+    static const BoysTable table;
+    return table.v.data();
+}
+
+void transpose(__m256d& a, __m256d& b, __m256d& c, __m256d& d) {
+    const __m256d p = _mm256_unpacklo_pd(a, b), q = _mm256_unpackhi_pd(a, b);
+    const __m256d r = _mm256_unpacklo_pd(c, d), s = _mm256_unpackhi_pd(c, d);
+    a = _mm256_permute2f128_pd(p, r, 0x20), b = _mm256_permute2f128_pd(q, s, 0x20);
+    c = _mm256_permute2f128_pd(p, r, 0x31), d = _mm256_permute2f128_pd(q, s, 0x31);
+}
+
+}  // namespace
+
+void boys4(int nmax, __m256d t, double* f) {
+    static const double inverse_odd[LMAX + 2] = {
+        1. / 1, 1. / 3, 1. / 5, 1. / 7, 1. / 9, 1. / 11, 1. / 13, 1. / 15, 1. / 17, 1. / 19, 1. / 21, 1. / 23,
+        1. / 25, 1. / 27, 1. / 29, 1. / 31, 1. / 33, 1. / 35, 1. / 37, 1. / 39, 1. / 41, 1. / 43, 1. / 45,
+        1. / 47, 1. / 49, 1. / 51};
+    const __m256d large = _mm256_cmp_pd(t, _mm256_set1_pd(T_MAX), _CMP_NLT_UQ);      // or NaN
+    const int which = _mm256_movemask_pd(large);
+    if (which != 15) {
+        const __m256d inside = _mm256_andnot_pd(large, t);           // 0 in the other lanes
+        const __m128i at = _mm256_cvtpd_epi32(_mm256_mul_pd(inside, _mm256_set1_pd(PER_UNIT)));
+        const __m256d d = _mm256_fnmadd_pd(_mm256_set1_pd(-1.0 / PER_UNIT), _mm256_cvtepi32_pd(at),
+                                           _mm256_sub_pd(_mm256_setzero_pd(), inside));      // T0 - T
+        alignas(16) int i[4];
+        _mm_store_si128((__m128i*)i, at);
+        const double *row[4], *table = boys_table();
+        for (int k = 0; k < 4; k++) row[k] = table + (size_t)i[k] * WIDTH;
+        __m256d c[8];
+        for (int k = 0; k < 4; k++) {
+            c[k] = _mm256_loadu_pd(row[k] + 1 + nmax);
+            c[4 + k] = _mm256_loadu_pd(row[k] + 5 + nmax);
         }
-    } else {
-        const double e = std::exp(-t);
-        double v = 0.5 * std::sqrt(PI / t) * std::erf(std::sqrt(t));
-        f[0] = v;
-        for (int n = 0; n < nmax; n++) {
-            v = ((2 * n + 1) * v - e) / (2.0 * t);
-            f[n + 1] = v;
+        transpose(c[0], c[1], c[2], c[3]);
+        transpose(c[4], c[5], c[6], c[7]);
+        __m256d s = c[7], x = _mm256_set1_pd(1.0);
+        for (int k = 7; k > 0; k--) {
+            const __m256d q = _mm256_mul_pd(d, _mm256_set1_pd(1.0 / k));
+            s = _mm256_fmadd_pd(s, q, c[k - 1]);
+            x = _mm256_fmadd_pd(x, q, _mm256_set1_pd(1.0));
+        }
+        _mm256_store_pd(f + 4 * nmax, s);
+        if (nmax) {
+            const __m256d e = _mm256_mul_pd(x, _mm256_setr_pd(row[0][0], row[1][0], row[2][0], row[3][0]));
+            const __m256d t2 = _mm256_add_pd(inside, inside);
+            for (int n = nmax; n > 0; n--) {
+                s = _mm256_mul_pd(_mm256_fmadd_pd(t2, s, e), _mm256_set1_pd(inverse_odd[n - 1]));
+                _mm256_store_pd(f + 4 * (n - 1), s);
+            }
+        }
+    }
+    if (which) {
+        const __m256d half = _mm256_div_pd(_mm256_set1_pd(0.5), _mm256_blendv_pd(_mm256_set1_pd(1.0), t, large));
+        __m256d s = _mm256_sqrt_pd(_mm256_mul_pd(_mm256_set1_pd(0.5 * PI), half));
+        for (int n = 0;; n++) {
+            _mm256_store_pd(f + 4 * n, which == 15 ? s : _mm256_blendv_pd(_mm256_load_pd(f + 4 * n), s, large));
+            if (n == nmax) break;
+            s = _mm256_mul_pd(s, _mm256_mul_pd(_mm256_set1_pd(2 * n + 1), half));
         }
     }
 }
 
-// ------------------------------------------------------------------ index tables
+// ------------------------------------------------------------------ Hermite Coulomb integrals
 
-struct Tuv { int t, u, v; };
-
-struct Tables {
-    std::vector<Tuv> tuv[LMAX + 1];          // (t,u,v) with t+u+v <= L, Python order
-    int pos[LMAX + 1][LMAX + 1][LMAX + 1];   // position in the L = LMAX list (prefix property)
-    struct Step { int tgt, a, b, axis; double coef; };
-    std::vector<Step> plan[LMAX + 1];         // plan[m]: entries of degree 1..m from level m-1
-    std::vector<int> comps[LMAX / 2 + 2];     // Cartesian (lx,ly,lz) triplets per l
-    Tables() {
-        std::vector<Tuv> all;
-        for (int n = 0; n <= LMAX; n++)
-            for (int t = n; t >= 0; t--)
-                for (int u = n - t; u >= 0; u--) all.push_back({t, u, n - t - u});
-        for (size_t i = 0; i < all.size(); i++) pos[all[i].t][all[i].u][all[i].v] = (int)i;
-        for (int L = 0; L <= LMAX; L++)
-            for (auto& x : all)
-                if (x.t + x.u + x.v <= L) tuv[L].push_back(x);
-        for (int m = 1; m <= LMAX; m++)
-            for (size_t i = 1; i < tuv[m].size(); i++) {
-                const Tuv x = tuv[m][i];
-                Step s{};
-                s.tgt = (int)i;
-                if (x.v > 0) {
-                    s.a = pos[x.t][x.u][x.v - 1], s.b = x.v > 1 ? pos[x.t][x.u][x.v - 2] : 0;
-                    s.axis = 2, s.coef = x.v - 1;
-                } else if (x.u > 0) {
-                    s.a = pos[x.t][x.u - 1][0], s.b = x.u > 1 ? pos[x.t][x.u - 2][0] : 0;
-                    s.axis = 1, s.coef = x.u - 1;
-                } else {
-                    s.a = pos[x.t - 1][0][0], s.b = x.t > 1 ? pos[x.t - 2][0][0] : 0;
-                    s.axis = 0, s.coef = x.t - 1;
-                }
-                plan[m].push_back(s);
+Tables::Tables() {
+    for (int n = 0; n <= LMAX; n++)
+        for (int t = n; t >= 0; t--)
+            for (int u = n - t; u >= 0; u--) {
+                const int v = n - t - u;
+                pos[t][u][v] = (int)tuv.size();
+                tuv.push_back({t, u, v});
             }
-        for (int l = 0; l <= LMAX / 2 + 1; l++)
-            for (int lx = l; lx >= 0; lx--)
-                for (int lz = 0; lz <= l - lx; lz++) {
-                    comps[l].push_back(lx), comps[l].push_back(l - lx - lz), comps[l].push_back(lz);
-                }
+    step.resize(tuv.size());
+    for (size_t i = 1; i < tuv.size(); i++) {
+        const Tuv x = tuv[i];
+        Step& s = step[i];
+        if (x.v > 0) s = {pos[x.t][x.u][x.v - 1], x.v > 1 ? pos[x.t][x.u][x.v - 2] : 0, 2, x.v - 1.0};
+        else if (x.u > 0) s = {pos[x.t][x.u - 1][0], x.u > 1 ? pos[x.t][x.u - 2][0] : 0, 1, x.u - 1.0};
+        else s = {pos[x.t - 1][0][0], x.t > 1 ? pos[x.t - 2][0][0] : 0, 0, x.t - 1.0};
     }
-};
+    for (int l = 0; l <= LMAX / 2 + 1; l++)
+        for (int x = l; x >= 0; x--)
+            for (int z = 0; z <= l - x; z++) comps[l].insert(comps[l].end(), {x, l - x - z, z});
+}
 
 const Tables& tables() {
     static const Tables t;
     return t;
 }
 
-inline int ncart(int l) { return (l + 1) * (l + 2) / 2; }
-constexpr int nherm(int L) { return (L + 1) * (L + 2) * (L + 3) / 6; }
-
-// R_{tuv}(alpha, X, Y, Z) for t+u+v <= L, times pref, into r (length nherm(L)).
-void hermite_r(int L, double alpha, const double* xyz, double pref, double* r) {
-    const Tables& T = tables();
-    double f[LMAX + 1];
-    boys(L, alpha * (xyz[0] * xyz[0] + xyz[1] * xyz[1] + xyz[2] * xyz[2]), f);
-    double buf[2][nherm(LMAX)];
-    double* cur = buf[0];
-    double* nxt = buf[1];
-    const double m2a = -2.0 * alpha;
-    double pw[LMAX + 1];
-    pw[0] = 1.0;
-    for (int n = 1; n <= L; n++) pw[n] = pw[n - 1] * m2a;
-    cur[0] = pw[L] * f[L];
-    for (int n = L - 1; n >= 0; n--) {
-        const int m = L - n;
-        nxt[0] = pw[n] * f[n];
-        for (const auto& s : T.plan[m]) nxt[s.tgt] = s.coef * cur[s.b] + xyz[s.axis] * cur[s.a];
-        std::swap(cur, nxt);
+void hermite_r4(int L, __m256d alpha, __m256d x, __m256d y, __m256d z, __m256d pref, double* r, double* work) {
+    alignas(32) double f[4 * (LMAX + 1)];
+    const __m256d t = _mm256_mul_pd(alpha, _mm256_fmadd_pd(x, x, _mm256_fmadd_pd(y, y, _mm256_mul_pd(z, z))));
+    boys4(L, t, f);
+    if (L == 0) {
+        _mm256_store_pd(r, _mm256_mul_pd(pref, _mm256_load_pd(f)));
+        return;
     }
-    const int nh = nherm(L);
-    for (int i = 0; i < nh; i++) r[i] = cur[i] * pref;
+    const __m256d minus2a = _mm256_mul_pd(_mm256_set1_pd(-2.0), alpha);
+    __m256d power = pref;
+    for (int n = 0; n <= L; n++) {
+        _mm256_store_pd(f + 4 * n, _mm256_mul_pd(power, _mm256_load_pd(f + 4 * n)));
+        power = _mm256_mul_pd(power, minus2a);
+    }
+    const __m256d axis[3] = {x, y, z};
+    const Tables::Step* step = tables().step.data();
+    // the buffers take turns, so that the last one is r
+    double *cur = L & 1 ? work : r, *next = L & 1 ? r : work;
+    _mm256_store_pd(cur, _mm256_load_pd(f + 4 * L));
+    for (int m = 1; m <= L; m++) {
+        _mm256_store_pd(next, _mm256_load_pd(f + 4 * (L - m)));
+        const int count = nherm(m);
+        for (int i = 1; i < 4; i++)                        // order 1 has no second term
+            _mm256_store_pd(next + 4 * i, _mm256_mul_pd(axis[i - 1], _mm256_load_pd(cur)));
+        for (int i = 4; i < count; i++) {
+            const Tables::Step& s = step[i];
+            const __m256d a = _mm256_mul_pd(axis[s.axis], _mm256_load_pd(cur + 4 * s.a));
+            _mm256_store_pd(next + 4 * i, _mm256_fmadd_pd(_mm256_broadcast_sd(&s.coef), _mm256_load_pd(cur + 4 * s.b), a));
+        }
+        std::swap(cur, next);
+    }
 }
 
 // ------------------------------------------------------------------ shells and pairs
 
-struct Shell {
-    int l, n;
-    const double* exps;
-    const double* coefs;
-    const double* center;
-    const double* scale;     // one factor per Cartesian component
-};
-
-// Hermite coefficients of one primitive pair: E[ca*ncb+cb][h] over tuv of la+lb, times K c_a c_b.
-struct Prim {
-    double p, P[3];
-    std::vector<double> E;
-};
-
-struct Pair {
-    int la, lb, nca, ncb, L, nh;
-    std::vector<Prim> prims;
-};
+bool unpack(Input& in, int nshell, const int32_t* l, const int32_t* nprim, const int64_t* prim_off,
+            const double* exps, const double* coefs, const double* centers, const double* scales,
+            const int64_t* cart_off, const int32_t* nf, const double* trans) {
+    size_t size = 0;
+    for (int i = 0; i < nshell; i++) {
+        if (l[i] < 0 || 4 * l[i] > LMAX) return false;
+        in.lmax = std::max(in.lmax, l[i]);
+        size += (size_t)ncart(l[i]) * ncart(l[i]);
+    }
+    if (!trans) in.store.assign(size, 0.0);
+    const double* at = trans ? trans : in.store.data();
+    for (int i = 0; i < nshell; i++) {
+        const int nc = ncart(l[i]), rows = trans ? nf[i] : nc;
+        if (!trans)
+            for (int c = 0; c < nc; c++) in.store[(at - in.store.data()) + (size_t)c * nc + c] = scales[cart_off[i] + c];
+        in.shells.push_back({l[i], nprim[i], rows, exps + prim_off[i], coefs + prim_off[i], centers + 3 * i, at, in.n});
+        in.n += rows;
+        at += (size_t)rows * nc;
+    }
+    return true;
+}
 
 void hermite_e1(int la, int lb, double p, double xpa, double xpb, double* e) {
-    // e[(i*(lb+1)+j)*(la+lb+2) + t]
     const int W = la + lb + 2;
     auto at = [&](int i, int j, int t) -> double& { return e[(i * (lb + 1) + j) * W + t]; };
     std::fill(e, e + (la + 1) * (lb + 1) * W, 0.0);
@@ -172,296 +209,157 @@ void hermite_e1(int la, int lb, double p, double xpa, double xpb, double* e) {
             }
 }
 
-Pair make_pair(const Shell& a, const Shell& b) {
-    const Tables& T = tables();
-    Pair pr;
-    pr.la = a.l, pr.lb = b.l, pr.nca = ncart(a.l), pr.ncb = ncart(b.l);
-    pr.L = a.l + b.l, pr.nh = nherm(pr.L);
-    const int W = pr.L + 2;
-    std::vector<double> ex((a.l + 1) * (b.l + 1) * W), ey(ex.size()), ez(ex.size());
-    double ab2 = 0;
-    for (int k = 0; k < 3; k++) ab2 += (a.center[k] - b.center[k]) * (a.center[k] - b.center[k]);
-    const int* ca = T.comps[a.l].data();
-    const int* cb = T.comps[b.l].data();
-    for (int i = 0; i < a.n; i++)
-        for (int j = 0; j < b.n; j++) {
-            Prim q;
-            const double ea = a.exps[i], eb = b.exps[j], p = ea + eb;
-            q.p = p;
-            double pa[3], pb[3];
-            for (int k = 0; k < 3; k++) {
-                q.P[k] = (ea * a.center[k] + eb * b.center[k]) / p;
-                pa[k] = q.P[k] - a.center[k], pb[k] = q.P[k] - b.center[k];
-            }
-            const double K = std::exp(-ea * eb / p * ab2) * a.coefs[i] * b.coefs[j];
-            hermite_e1(a.l, b.l, p, pa[0], pb[0], ex.data());
-            hermite_e1(a.l, b.l, p, pa[1], pb[1], ey.data());
-            hermite_e1(a.l, b.l, p, pa[2], pb[2], ez.data());
-            q.E.assign((size_t)pr.nca * pr.ncb * pr.nh, 0.0);
-            for (int x = 0; x < pr.nca; x++)
-                for (int y = 0; y < pr.ncb; y++) {
-                    const int* u = ca + 3 * x;
-                    const int* v = cb + 3 * y;
-                    const double s = K * a.scale[x] * b.scale[y];
-                    double* dst = q.E.data() + ((size_t)x * pr.ncb + y) * pr.nh;
-                    for (int t = 0; t <= u[0] + v[0]; t++) {
-                        const double et = ex[(u[0] * (b.l + 1) + v[0]) * W + t] * s;
-                        for (int uu = 0; uu <= u[1] + v[1]; uu++) {
-                            const double eu = et * ey[(u[1] * (b.l + 1) + v[1]) * W + uu];
-                            for (int vv = 0; vv <= u[2] + v[2]; vv++)
-                                dst[T.pos[t][uu][vv]] = eu * ez[(u[2] * (b.l + 1) + v[2]) * W + vv];
-                        }
-                    }
-                }
-            pr.prims.push_back(std::move(q));
-        }
-    return pr;
-}
+namespace {
 
-// (ab|cd) for two pairs: out[(ca*ncb+cb)*(ncc*ncd) + cc*ncd+cd].
-void quartet(const Pair& x, const Pair& y, double* out, std::vector<double>& work) {
+// Dense expansion coefficients e[row][nh] of one primitive pair, without the exponential factor.
+// With `pattern`, 1 is put wherever a coefficient can differ from 0 for some pair of the class.
+void expand(const Shell& a, const Shell& b, double ea, double eb, bool deriv, bool pattern, double* e) {
     const Tables& T = tables();
-    const int L = x.L + y.L;
-    const int nh1 = x.nh, nh2 = y.nh, nab = x.nca * x.ncb, ncd = y.nca * y.ncb;
-    const int nr = nherm(L);
-    work.resize((size_t)nr + (size_t)nh1 * ncd + nh2);
-    double* r = work.data();
-    double* W = r + nr;
-    double* sgn = W + (size_t)nh1 * ncd;
-    const auto& list2 = T.tuv[y.L];
-    for (int h = 0; h < nh2; h++) sgn[h] = ((list2[h].t + list2[h].u + list2[h].v) & 1) ? -1.0 : 1.0;
-    std::fill(out, out + (size_t)nab * ncd, 0.0);
-    const auto& list1 = T.tuv[x.L];
-    for (const Prim& pa : x.prims) {
-        std::fill(W, W + (size_t)nh1 * ncd, 0.0);
-        for (const Prim& pc : y.prims) {
-            const double p = pa.p, q = pc.p;
-            const double alpha = p * q / (p + q);
-            const double pref = 2.0 * std::pow(PI, 2.5) / (p * q * std::sqrt(p + q));
-            const double d[3] = {pa.P[0] - pc.P[0], pa.P[1] - pc.P[1], pa.P[2] - pc.P[2]};
-            hermite_r(L, alpha, d, pref, r);
-            for (int h1 = 0; h1 < nh1; h1++) {
-                const Tuv a = list1[h1];
-                double* w = W + (size_t)h1 * ncd;
-                for (int h2 = 0; h2 < nh2; h2++) {
-                    const Tuv b = list2[h2];
-                    const double rv = sgn[h2] * r[T.pos[a.t + b.t][a.u + b.u][a.v + b.v]];
-                    if (rv == 0.0) continue;
-                    const double* e = pc.E.data() + h2;
-                    for (int k = 0; k < ncd; k++) w[k] += e[(size_t)k * nh2] * rv;
-                }
-            }
-        }
-        for (int ab = 0; ab < nab; ab++) {
-            const double* e = pa.E.data() + (size_t)ab * nh1;
-            double* o = out + (size_t)ab * ncd;
-            for (int h1 = 0; h1 < nh1; h1++) {
-                const double ev = e[h1];
-                if (ev == 0.0) continue;
-                const double* w = W + (size_t)h1 * ncd;
-                for (int k = 0; k < ncd; k++) o[k] += ev * w[k];
-            }
-        }
+    const int la = a.l, lb = b.l, d = deriv, L = la + lb + d, nh = nherm(L), W = la + lb + 2 * d + 2;
+    const double p = ea + eb;
+    double one[3][(LMAX / 2 + 2) * (LMAX / 2 + 2) * (LMAX + 4)];
+    for (int k = 0; k < 3; k++) {
+        const double P = (ea * a.center[k] + eb * b.center[k]) / p;
+        if (!pattern) hermite_e1(la + d, lb + d, p, P - a.center[k], P - b.center[k], one[k]);
     }
-}
-
-template <class F>
-void parallel(int64_t tasks, int threads, F fn) {
-    std::atomic<int64_t> next{0};
-    auto body = [&](int id) {
-        for (int64_t i; (i = next.fetch_add(1)) < tasks;) fn(i, id);
+    // kind 0: the function, 1: its derivative by the centre of a, 2: by the centre of b
+    auto factor = [&](int kind, int k, int i, int j, int t) {
+        if (pattern) return t <= i + j + (kind ? 1 : 0) ? 1.0 : 0.0;
+        auto at = [&](int i, int j) { return one[k][(i * (lb + d + 1) + j) * W + t]; };
+        if (kind == 0) return at(i, j);
+        if (kind == 1) return 2 * ea * at(i + 1, j) - (i ? i * at(i - 1, j) : 0.0);
+        return 2 * eb * at(i, j + 1) - (j ? j * at(i, j - 1) : 0.0);
     };
-    if (threads <= 1 || tasks <= 1) {
-        body(0);
-        return;
-    }
-    if (threads > tasks) threads = (int)tasks;
-    std::vector<std::thread> pool;
-    for (int t = 1; t < threads; t++) pool.emplace_back(body, t);
-    body(0);
-    for (auto& th : pool) th.join();
+    const int parts = deriv ? 6 : 1;
+    std::fill(e, e + (size_t)a.nf * b.nf * parts * nh, 0.0);
+    const int nca = ncart(la), ncb = ncart(lb);
+    for (int ca = 0; ca < nca; ca++)
+        for (int cb = 0; cb < ncb; cb++) {
+            const int *u = &T.comps[la][3 * ca], *v = &T.comps[lb][3 * cb];
+            for (int part = 0; part < parts; part++) {
+                const int kind = deriv ? part / 3 + 1 : 0, moved = part % 3;
+                double f[3][LMAX / 2 + 3];
+                int top[3];
+                for (int k = 0; k < 3; k++) {
+                    const int here = k == moved ? kind : 0;
+                    top[k] = u[k] + v[k] + (here ? 1 : 0);
+                    for (int t = 0; t <= top[k]; t++) f[k][t] = factor(here, k, u[k], v[k], t);
+                }
+                for (int x = 0; x < a.nf; x++)
+                    for (int y = 0; y < b.nf; y++) {
+                        double s = a.trans[x * nca + ca] * b.trans[y * ncb + cb];
+                        if (s == 0) continue;
+                        if (pattern) s = 1;
+                        double* row = e + (((size_t)x * b.nf + y) * parts + part) * nh;
+                        for (int t = 0; t <= top[0]; t++)
+                            for (int q = 0; q <= top[1]; q++)
+                                for (int w = 0; w <= top[2]; w++)
+                                    row[T.pos[t][q][w]] += s * f[0][t] * f[1][q] * f[2][w];
+                    }
+            }
+        }
 }
-
-struct Input {
-    std::vector<Shell> shells;
-    std::vector<int64_t> off;
-};
-
-Input unpack(int nshell, const int32_t* l, const int32_t* nprim, const int64_t* prim_off,
-             const double* exps, const double* coefs, const double* centers,
-             const double* scales, const int64_t* cart_off) {
-    Input in;
-    for (int i = 0; i < nshell; i++) {
-        in.shells.push_back({l[i], nprim[i], exps + prim_off[i], coefs + prim_off[i],
-                             centers + 3 * i, scales + cart_off[i]});
-        in.off.push_back(cart_off[i]);
-    }
-    in.off.push_back(cart_off[nshell]);
-    return in;
-}
-
-const double ONES[64] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-                         1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-                         1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
 
 }  // namespace
 
-EXPORT int ab_abi() { return ABI; }
-
-EXPORT int ab_eri_tensor(int nshell, const int32_t* l, const int32_t* nprim, const int64_t* prim_off,
-                         const double* exps, const double* coefs, const double* centers,
-                         const double* scales, const int64_t* cart_off, double* out,
-                         double screen, int threads) {
-    for (int i = 0; i < nshell; i++)
-        if (4 * l[i] > LMAX || l[i] < 0) return 1;
-    const Input in = unpack(nshell, l, nprim, prim_off, exps, coefs, centers, scales, cart_off);
-    const int64_t n = in.off[nshell];
-    std::vector<std::pair<int, int>> pairs;
-    for (int i = 0; i < nshell; i++)
-        for (int j = 0; j <= i; j++) pairs.push_back({i, j});
-    const int64_t np = (int64_t)pairs.size();
-    std::vector<Pair> pd(np);
-    std::vector<double> q(np);
-    parallel(np, threads, [&](int64_t k, int) {
-        pd[k] = make_pair(in.shells[pairs[k].first], in.shells[pairs[k].second]);
-        std::vector<double> blk((size_t)pd[k].nca * pd[k].ncb * pd[k].nca * pd[k].ncb), work;
-        quartet(pd[k], pd[k], blk.data(), work);
-        const int m = pd[k].nca * pd[k].ncb;
-        double mx = 0;
-        for (int a = 0; a < m; a++) mx = std::max(mx, std::fabs(blk[(size_t)a * m + a]));
-        q[k] = std::sqrt(mx);
-    });
-    auto put = [&](int64_t a, int64_t b, int64_t c, int64_t d, double v) {
-        out[((a * n + b) * n + c) * n + d] = v;
-    };
-    parallel(np, threads, [&](int64_t k, int) {
-        std::vector<double> blk, work;
-        const int i = pairs[k].first, j = pairs[k].second;
-        const Pair& x = pd[k];
-        for (int64_t m = 0; m <= k; m++) {
-            if (q[k] * q[m] < screen) continue;
-            const int c = pairs[m].first, d = pairs[m].second;
-            const Pair& y = pd[m];
-            blk.resize((size_t)x.nca * x.ncb * y.nca * y.ncb);
-            quartet(x, y, blk.data(), work);
-            for (int a = 0; a < x.nca; a++)
-                for (int b = 0; b < x.ncb; b++)
-                    for (int e = 0; e < y.nca; e++)
-                        for (int f = 0; f < y.ncb; f++) {
-                            const double v = blk[(((size_t)a * x.ncb + b) * y.nca + e) * y.ncb + f];
-                            const int64_t A = in.off[i] + a, B = in.off[j] + b;
-                            const int64_t C = in.off[c] + e, D = in.off[d] + f;
-                            put(A, B, C, D, v), put(B, A, C, D, v), put(A, B, D, C, v), put(B, A, D, C, v);
-                            put(C, D, A, B, v), put(D, C, A, B, v), put(C, D, B, A, v), put(D, C, B, A, v);
-                        }
+std::vector<PairClass> make_classes(const Input& in, bool deriv, int threads) {
+    std::vector<PairClass> out;
+    const int ns = (int)in.shells.size();
+    for (int i = 0; i < ns; i++)
+        for (int j = 0; j <= i; j++) {
+            const Shell &a = in.shells[i], &b = in.shells[j];
+            PairClass* c = nullptr;
+            for (auto& x : out) {
+                const PairClass::Pair& q = x.pairs[0];
+                // the same transformation as well: Cartesian and pure shells do not mix
+                if (x.la == a.l && x.lb == b.l && in.shells[q.i].nf == a.nf && in.shells[q.j].nf == b.nf) c = &x;
+            }
+            if (!c) {
+                out.emplace_back();
+                c = &out.back();
+                c->la = a.l, c->lb = b.l, c->L = a.l + b.l + (deriv ? 1 : 0), c->nh = nherm(c->L);
+                c->nf = a.nf * b.nf, c->rows = c->nf * (deriv ? 6 : 1);
+                std::vector<double> e((size_t)c->rows * c->nh);
+                expand(a, b, 1, 1, deriv, true, e.data());
+                for (int r = 0; r < c->rows; r++) {
+                    c->start.push_back((int)c->h.size());
+                    for (int h = 0; h < c->nh; h++)
+                        if (e[(size_t)r * c->nh + h] != 0) c->h.push_back(h);
+                }
+                c->start.push_back((int)c->h.size());
+            }
+            c->pairs.push_back({i, j, 0, 0, 0.0});
         }
-    });
-    return 0;
+    for (PairClass& c : out) {
+        const int nnz = c.nnz();
+        struct Part { std::vector<double> p, P, coef; };
+        std::vector<Part> part(c.pairs.size());
+        parallel((int64_t)c.pairs.size(), threads, [&](int64_t k) {
+            const Shell &a = in.shells[c.pairs[k].i], &b = in.shells[c.pairs[k].j];
+            std::vector<double> e((size_t)c.rows * c.nh);
+            double ab2 = 0;
+            for (int x = 0; x < 3; x++) ab2 += (a.center[x] - b.center[x]) * (a.center[x] - b.center[x]);
+            for (int i = 0; i < a.n; i++)
+                for (int j = 0; j < b.n; j++) {
+                    const double ea = a.exps[i], eb = b.exps[j], p = ea + eb;
+                    const double K = std::exp(-ea * eb / p * ab2) * a.coefs[i] * b.coefs[j];
+                    // primitive pairs that cannot contribute 1e-18 to any integral are left out
+                    if (std::fabs(K) * std::pow(PI / p, 1.25) < 1e-22 && i + j + 2 < a.n + b.n) continue;
+                    expand(a, b, ea, eb, deriv, false, e.data());
+                    Part& q = part[k];
+                    q.p.push_back(p);
+                    for (int x = 0; x < 3; x++) q.P.push_back((ea * a.center[x] + eb * b.center[x]) / p);
+                    for (int r = 0; r < c.rows; r++)
+                        for (int n = c.start[r]; n < c.start[r + 1]; n++)
+                            q.coef.push_back(K * e[(size_t)r * c.nh + c.h[n]]);
+                }
+        });
+        for (size_t k = 0; k < part.size(); k++) {
+            c.pairs[k].first = (int)c.p.size(), c.pairs[k].count = (int)part[k].p.size();
+            c.owner.insert(c.owner.end(), part[k].p.size(), (int)k);
+            c.p.insert(c.p.end(), part[k].p.begin(), part[k].p.end());
+            c.P.insert(c.P.end(), part[k].P.begin(), part[k].P.end());
+            c.coef.insert(c.coef.end(), part[k].coef.begin(), part[k].coef.end());
+        }
+        const int groups = (int)(c.p.size() + 3) / 4;
+        c.p4.resize((size_t)groups * 4), c.P4.resize((size_t)groups * 12), c.coef4.assign((size_t)groups * nnz * 4, 0.0);
+        for (int k = 0; k < groups * 4; k++) {
+            const bool real = k < (int)c.p.size();
+            const int from = real ? k : (int)c.p.size() - 1, g = k / 4, lane = k % 4;
+            c.p4[k] = c.p[from];
+            for (int x = 0; x < 3; x++) c.P4[(size_t)g * 12 + x * 4 + lane] = c.P[(size_t)from * 3 + x];
+            if (real)
+                for (int n = 0; n < nnz; n++) c.coef4[((size_t)g * nnz + n) * 4 + lane] = c.coef[(size_t)k * nnz + n];
+        }
+    }
+    return out;
 }
 
-// Gradient of E2 = 1/2 sum P_ab P_cd (ab|cd) - kx/2 sum_s P^s_ac P^s_bd (ab|cd) over all
-// Cartesian functions; grad has natom*3 entries and is overwritten.
-EXPORT int ab_eri_gradient(int nshell, const int32_t* l, const int32_t* nprim, const int64_t* prim_off,
-                           const double* exps, const double* coefs, const double* centers,
-                           const double* scales, const int64_t* cart_off, const int32_t* atom,
-                           int natom, const double* P, const double* Pa, const double* Pb,
-                           double kx, double* grad, int threads) {
-    for (int i = 0; i < nshell; i++)
-        if (4 * l[i] + 1 > LMAX || l[i] < 0) return 1;
-    const Input in = unpack(nshell, l, nprim, prim_off, exps, coefs, centers, scales, cart_off);
-    const int64_t n = in.off[nshell];
-    const Tables& T = tables();
-    std::vector<std::pair<int, int>> pairs;
-    for (int i = 0; i < nshell; i++)
-        for (int j = 0; j <= i; j++) pairs.push_back({i, j});
-    std::vector<Pair> pd(pairs.size());
-    parallel((int64_t)pairs.size(), threads, [&](int64_t k, int) {
-        pd[k] = make_pair(in.shells[pairs[k].first], in.shells[pairs[k].second]);
-    });
-    if (threads < 1) threads = 1;
-    std::vector<double> acc((size_t)threads * natom * 3, 0.0);
-    std::vector<std::vector<double>> c2(nshell);    // 2 a c for the raised shells
-    for (int i = 0; i < nshell; i++)
-        for (int k = 0; k < in.shells[i].n; k++) c2[i].push_back(2.0 * in.shells[i].exps[k] * in.shells[i].coefs[k]);
-    const int64_t tasks = (int64_t)nshell * nshell;
-    parallel(tasks, threads, [&](int64_t task, int id) {
-        const int i = (int)(task / nshell), j = (int)(task % nshell);
-        const Shell& a = in.shells[i];
-        const Shell up{a.l + 1, a.n, a.exps, c2[i].data(), a.center, ONES};
-        const Shell dn{a.l - 1, a.n, a.exps, a.coefs, a.center, ONES};
-        const Pair xu = make_pair(up, in.shells[j]);
-        Pair xd;
-        if (a.l > 0) xd = make_pair(dn, in.shells[j]);
-        const int na = ncart(a.l), nb = ncart(in.shells[j].l), nau = ncart(a.l + 1);
-        const int nad = a.l > 0 ? ncart(a.l - 1) : 0;
-        const int* ca = T.comps[a.l].data();
-        // index of the raised / lowered component in direction k
-        std::vector<int> iu(3 * na), id_(3 * na);
-        auto find = [&](int ll, int x, int y, int z) {
-            const int* cc = T.comps[ll].data();
-            for (int m = 0; m < ncart(ll); m++)
-                if (cc[3 * m] == x && cc[3 * m + 1] == y && cc[3 * m + 2] == z) return m;
-            return -1;
-        };
-        for (int c = 0; c < na; c++)
-            for (int k = 0; k < 3; k++) {
-                int v[3] = {ca[3 * c], ca[3 * c + 1], ca[3 * c + 2]};
-                v[k]++;
-                iu[3 * c + k] = find(a.l + 1, v[0], v[1], v[2]);
-                v[k] -= 2;
-                id_[3 * c + k] = v[k] >= 0 ? find(a.l - 1, v[0], v[1], v[2]) : -1;
-            }
-        std::vector<double> bu, bd, work;
-        double g[3] = {0, 0, 0};
-        for (size_t m = 0; m < pairs.size(); m++) {
-            const int c = pairs[m].first, d = pairs[m].second;
-            const Pair& y = pd[m];
-            const int ncc = y.nca, ndd = y.ncb, nq = ncc * ndd;
-            bu.resize((size_t)nau * nb * nq);
-            quartet(xu, y, bu.data(), work);
-            if (nad) {
-                bd.resize((size_t)nad * nb * nq);
-                quartet(xd, y, bd.data(), work);
-            }
-            const double w = c == d ? 1.0 : 2.0;
-            for (int x = 0; x < na; x++) {
-                const int64_t A = in.off[i] + x;
-                const double norm = a.scale[x];
-                for (int k = 0; k < 3; k++) {
-                    const double* pu = bu.data() + (size_t)iu[3 * x + k] * nb * nq;
-                    const int low = id_[3 * x + k];
-                    const double* pl = low >= 0 ? bd.data() + (size_t)low * nb * nq : nullptr;
-                    const double fl = -(double)ca[3 * x + k];
-                    double t1 = 0, t2 = 0;
-                    for (int b = 0; b < nb; b++) {
-                        const int64_t B = in.off[j] + b;
-                        const double pab = P[A * n + B];
-                        for (int e = 0; e < ncc; e++) {
-                            const int64_t C = in.off[c] + e;
-                            for (int f = 0; f < ndd; f++) {
-                                const int64_t D = in.off[d] + f;
-                                const size_t at = ((size_t)b * ncc + e) * ndd + f;
-                                double v = pu[at];
-                                if (pl) v += fl * pl[at];
-                                v *= norm;
-                                if (v == 0.0) continue;
-                                t1 += w * v * pab * P[C * n + D];
-                                double ex = Pa[A * n + C] * Pa[B * n + D] + Pb[A * n + C] * Pb[B * n + D];
-                                if (c != d)
-                                    ex += Pa[A * n + D] * Pa[B * n + C] + Pb[A * n + D] * Pb[B * n + C];
-                                t2 += v * ex;
-                            }
-                        }
-                    }
-                    g[k] += 4.0 * (0.5 * t1 - 0.5 * kx * t2);
-                }
-            }
-        }
-        double* dst = acc.data() + ((size_t)id * natom + atom[i]) * 3;
-        for (int k = 0; k < 3; k++) dst[k] += g[k];
-    });
-    std::fill(grad, grad + natom * 3, 0.0);
-    for (int t = 0; t < threads; t++)
-        for (int k = 0; k < natom * 3; k++) grad[k] += acc[(size_t)t * natom * 3 + k];
-    return 0;
+EXPORT int ab_abi() { return ABI; }
+
+EXPORT void ab_shutdown() { stop_pool(); }
+
+// F_n(t) for m arguments: f[n][m], for tests.
+EXPORT int ab_boys(int nmax, int64_t m, const double* t, double* f) {
+    if (!cpu_ok()) return NO_AVX2;
+    if (nmax < 0 || nmax > LMAX) return UNSUPPORTED;
+    alignas(32) double x[4], y[4 * (LMAX + 1)];
+    for (int64_t i = 0; i < m; i += 4) {
+        for (int k = 0; k < 4; k++) x[k] = t[std::min(i + k, m - 1)];
+        boys4(nmax, _mm256_load_pd(x), y);
+        for (int k = 0; k < 4 && i + k < m; k++)
+            for (int n = 0; n <= nmax; n++) f[n * m + i + k] = y[4 * n + k];
+    }
+    return OK;
+}
+
+// The inner loops of leaf.h by themselves, for tests. which: 0 combine1, 1 combine4, 2 dot3 (count = n,
+// base = m, v = the three vectors).
+EXPORT int ab_leaf(int which, int64_t count, const double* base, const int64_t* off, const double* e,
+                   double* out, int64_t step, int64_t cols, const double* const* v) {
+    if (!cpu_ok()) return NO_AVX2;
+    if (count < 0 || (which != 2 && cols < 1)) return UNSUPPORTED;
+    if (which == 2) dot3(base, v, (size_t)count, out);
+    else combine(which ? combine4 : combine1, (size_t)count, base, off, e, out, (size_t)step, (int)cols);
+    return OK;
 }

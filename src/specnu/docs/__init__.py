@@ -24,6 +24,7 @@ SECTIONS = {
     "Start": [("index", "Home"), ("getting-started", "Getting started")],
     "Using the app": [("guide", "User guide"), ("fitting", "Fitting and statistics")],
     "Models": [("models", "Models overview"), ("spherical-tops", "Spherical tops"),
+               ("large-amplitude", "Inversion and internal rotation"),
                ("molecule-types", "Hyperfine, fields, Raman, polyads"),
                ("rovibrational", "Rovibrational calculations")],
     "Calculations": [("abinitio", "Ab initio calculations")],

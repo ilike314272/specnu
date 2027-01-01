@@ -21,8 +21,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from . import integrals as I
-from .engine import eri_gradient
+from .engine import eri_gradient, nuclear_derivative_gradient, one_electron_derivatives
 from .scf import energy_weighted_density
 
 
@@ -39,15 +38,16 @@ def scf_gradient(res) -> np.ndarray:
     Pa, Pb = _to_cart(basis, da), _to_cart(basis, db)
     W = _to_cart(basis, energy_weighted_density(res))
     g = mol.nuclear_repulsion_gradient()
-    dS = I.one_electron_derivatives(basis, mol, "S")
-    dT = I.one_electron_derivatives(basis, mol, "T")
+    native = res.ints.native
+    dS = one_electron_derivatives(basis, mol, "S", native=native)
+    dT = one_electron_derivatives(basis, mol, "T", native=native)
     for i, s in enumerate(basis.shells):
         sl = slice(off[i], off[i + 1])
         g[s.atom] += 2.0 * np.einsum("kab,ab->k", dT[:, sl], P[sl])
         g[s.atom] -= 2.0 * np.einsum("kab,ab->k", dS[:, sl], W[sl])
-    g += I.nuclear_derivative_gradient(basis, mol, P)
+    g += nuclear_derivative_gradient(basis, mol, P, native=native)
     kx = res.xc.exact_exchange if res.xc is not None else 1.0
-    g += eri_gradient(basis, mol, P, Pa, Pb, kx, native=res.ints.native)
+    g += eri_gradient(basis, mol, P, Pa, Pb, kx, native=native)
     if res.xc is not None:
         g += res.xc.gradient(da, db)
     return g

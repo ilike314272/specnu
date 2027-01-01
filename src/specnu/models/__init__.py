@@ -1,16 +1,26 @@
 """The molecular models and the registry that finds them by name (``get_model("asymmetric-top")``)."""
 from .asymmetric_top import AsymmetricTop
+from .asymmetric_polyad import AsymmetricPolyad
+from .atoms import Atom, AtomField
 from .base import Constant, Model
 from .doublet import CoupledStates, SpinRotationC1
+from .linear_coupled import LinearCoupled
+from .linear_open import LinearOpenHyperfine
 from .linear import LinearDoublet, LinearSinglet
+from .magnetic_dipole import LinearMagneticDipole
 from .multiplet import AsymmetricMultiplet, LinearMultiplet, SymmetricTopE
 from .quadrupole import QuadrupoleTop
 from .s_reduction import SReducedTop
 from .fields import StarkZeemanDoublet, StarkZeemanLinear, StarkZeemanTop
 from .hyperfine import HyperfineLinear, HyperfineTop
+from .internal_rotor import InternalRotor
+from .inversion import SymmetricTopInversion
+from .radical_hyperfine import RadicalHyperfine
 from .raman import RamanAsymmetricTop, RamanLinear, RamanSymmetricTop
 from .rovib_bands import LinearPolyad, SymmetricTopPolyad
+from .spherical_polyad import SphericalTopOhPolyad, SphericalTopPolyad
 from .spherical_top import SphericalTopF2, SphericalTopGround
+from .spherical_top_oh import SphericalTopF1u, SphericalTopOh
 from .spin_rotation import SpinRotation
 from .symmetric_top import SymmetricTop
 
@@ -45,9 +55,15 @@ register_model(AsymmetricMultiplet())
 register_model(LinearMultiplet())
 register_model(SymmetricTopE())
 register_model(SymmetricTop())
+register_model(SymmetricTopInversion())
+register_model(InternalRotor())
 register_model(SReducedTop())
 register_model(SphericalTopGround())
 register_model(SphericalTopF2())
+register_model(SphericalTopOh())
+register_model(SphericalTopF1u())
+register_model(SphericalTopPolyad())
+register_model(SphericalTopOhPolyad())
 register_model(HyperfineTop())
 register_model(HyperfineLinear())
 register_model(StarkZeemanTop())
@@ -58,6 +74,13 @@ register_model(RamanSymmetricTop())
 register_model(RamanAsymmetricTop())
 register_model(LinearPolyad())
 register_model(SymmetricTopPolyad())
+register_model(AsymmetricPolyad())
+register_model(LinearOpenHyperfine())
+register_model(LinearCoupled())
+register_model(RadicalHyperfine())
+register_model(LinearMagneticDipole())
+register_model(Atom())
+register_model(AtomField())
 
 
 def _rovibrational():

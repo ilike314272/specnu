@@ -15,11 +15,11 @@ from ...native.build import BuildError, find_vcvars, install, tool_env, tool_run
 HERE = pathlib.Path(__file__).resolve().parent
 DLL = HERE / "specnu_rovib.dll"
 CL = ["cl", "/nologo", "/c", "/O2", "/MT", "/W4", "/WX", "/std:c++17", "/EHs-c-", "/GR-",
-      "/fp:precise", "/fp:contract-", "/Brepro", "/arch:AVX2"]
+      "/fp:precise", "/fp:contract-", "/Brepro"]
 
 
 def build(target: pathlib.Path = DLL) -> pathlib.Path:
-    """Compile and link rovib.cpp into `target` and return its path."""
+    """Compile and link the kernels into `target` and return its path."""
     if sys.platform != "win32" or platform.machine().upper() != "AMD64":
         raise BuildError("The rovibrational kernels are for Windows on x64 only; specnu uses numpy instead.")
     bat = find_vcvars()
@@ -27,10 +27,15 @@ def build(target: pathlib.Path = DLL) -> pathlib.Path:
     env = tool_env(bat)
     with tempfile.TemporaryDirectory(prefix="specnu-rovib-") as tmp:
         run = tool_runner(env, tmp)
-        run(*CL, "/Forovib.obj", HERE / "rovib.cpp")
+        shared = HERE.parents[1] / "native"
+        run(*CL, "/arch:AVX2", "/Forovib.obj", HERE / "rovib.cpp")
+        run(*CL, "/arch:AVX2", "/Foleaf.obj", shared / "leaf.cpp")
+        # no AVX2 here: this part checks whether the CPU has it, and holds the thread pool
+        run(*CL, "/Focpu.obj", HERE / "cpu.cpp")
+        run(*CL, "/Fopool.obj", shared / "pool.cpp")
         out = pathlib.Path(tmp, DLL.name)
         run("link", "/nologo", "/DLL", "/Brepro", "/INCREMENTAL:NO", "/OPT:REF", "/OPT:ICF",
-            f"/OUT:{out}", "rovib.obj")
+            f"/OUT:{out}", "rovib.obj", "leaf.obj", "cpu.obj", "pool.obj")
         install(out, target)
     return target
 

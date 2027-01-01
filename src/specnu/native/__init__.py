@@ -102,6 +102,12 @@ def info() -> dict:
     return out
 
 
+def _limit(threads):
+    """The number of threads for a call: 0 means all, or the share that map_tasks gave to this task."""
+    from ..core.parallel import budget
+    return threads or budget()
+
+
 def _vector(a, name) -> np.ndarray:
     a = np.asarray(a)
     if a.ndim != 1 or a.dtype.kind not in "fiub":
@@ -160,10 +166,10 @@ def voigt_sum(x0, dx, n, freq, intensity, doppler, lorentz, *, _threads=0, _opti
     for _ in range(2):
         if each is None:
             status = dll.specnu_voigt_sum(x0, dx, n, _ptr(freq), _ptr(intensity), len(freq), doppler,
-                                          lorentz, _ptr(out), _threads, _options)
+                                          lorentz, _ptr(out), _limit(_threads), _options)
         else:
             status = dll.specnu_voigt_lines(x0, dx, n, _ptr(freq), _ptr(intensity), _ptr(each),
-                                            len(freq), doppler, _ptr(out), _threads, _options)
+                                            len(freq), doppler, _ptr(out), _limit(_threads), _options)
         if status != _NOT_SORTED:
             break
         order = np.argsort(freq, kind="stable")
@@ -191,7 +197,7 @@ def minmax(y, bins, *, _threads=0, _options=0) -> tuple[np.ndarray, np.ndarray]:
     if bins < 0 or (bins and not len(y)):
         raise ValueError("bins must not be negative, and y must not be empty.")
     lo, hi = np.empty(bins), np.empty(bins)
-    if bins and dll.specnu_minmax(_ptr(y), len(y), bins, _ptr(lo), _ptr(hi), _threads, _options):
+    if bins and dll.specnu_minmax(_ptr(y), len(y), bins, _ptr(lo), _ptr(hi), _limit(_threads), _options):
         raise ValueError("Bad arguments for minmax.")
     return lo, hi
 
@@ -253,7 +259,7 @@ def line_list(lower, upper, pairs, terms, *, weight, origin, kt, cutoff, noise, 
                 raise ValueError("The dipole operator does not fit the eigenvectors.")
     handle, count, best = ctypes.c_void_p(), ctypes.c_int64(), ctypes.c_double()
     status = dll.specnu_lines(_ptr(low), _ptr(up), _ptr(pairs), len(pairs), _ptr(table), origin, kt,
-                              cutoff, noise, max_lines, _threads, _options, ctypes.byref(handle),
+                              cutoff, noise, max_lines, _limit(_threads), _options, ctypes.byref(handle),
                               ctypes.byref(count), ctypes.byref(best))
     if status == _TOO_MANY:
         raise TooManyLines
@@ -291,7 +297,7 @@ def sinkhorn(a, b, r, k, iterations, tol, *, _threads=0) -> np.ndarray:
         raise ValueError("The spectra must have the same number of points.")
     loss = np.empty(len(a))
     status = dll.specnu_sinkhorn(_ptr(a), len(a), _ptr(b), len(b), r, k, iterations, tol, _ptr(loss),
-                                 _threads)
+                                 _limit(_threads))
     if status == _NO_MEMORY:
         raise MemoryError("Not enough memory for the transport loss.")
     if status:
@@ -344,7 +350,7 @@ def eigh_blocks(jobs, *, _threads=0):
                      _ptr(w), _ptr(v), _ptr(e)))
     table = np.array(rows, _BLOCK)
     table = table[np.argsort(-table["n"], kind="stable")]       # large ones first, to end together
-    status = dll.specnu_blocks(_ptr(table), len(table), *_lapack(), _threads)
+    status = dll.specnu_blocks(_ptr(table), len(table), *_lapack(), _limit(_threads))
     if status == _NO_MEMORY:
         raise MemoryError("Not enough memory for the levels.")
     if status:
@@ -416,7 +422,7 @@ class BatchModel:
             _ptr(self._states[0]), _ptr(self._states[-1]), _ptr(self.pairs), len(self.pairs),
             _ptr(self.table), _ptr(self.weight), len(self.table), _ptr(trials), len(trials),
             trials.shape[1], strength, cutoff, noise, max_lines, x0, dx, n, _ptr(self._second), *_lapack(),
-            _ptr(out), _ptr(status), _ptr(log_q), _threads)
+            _ptr(out), _ptr(status), _ptr(log_q), _limit(_threads))
         if failed:
             raise ValueError("Bad arguments for a batch of spectra.")
         return out, status, log_q

@@ -32,11 +32,18 @@ src/specnu/
   models/              the effective-Hamiltonian models, registered in models/__init__.py
     base.py            the model contract: Constant and the Model protocol
     angular.py         3j, 6j and 9j symbols and reduced matrix elements (hyperfine, fields, Raman)
+    families.py        headings of the model menu and of the constants
+    operator_blocks.py base class for models built from operator matrices
     tensorial.py       group theory of the cube for spherical tops: irreps, rotations, tensor operators
-  rovib/               variational models from a potential: diatomics, triatomics, VPT2; own DLL
+  rovib/               from a potential or force field: diatomics, triatomics, polyatomics, VPT2,
+                       distortion, large-amplitude motion, Franck–Condon factors; own DLL
   abinitio/            Hartree–Fock, MP2 and DFT: geometries, frequencies, constants; own DLL
   core/                simulation: blocks, line list, profile, batch, transport, tracking, limits, units
   fit.py               least squares on assigned lines, level tracking, the fit tools
+  intensityfit.py      least squares on line intensities
+  termvalues.py        fit of level energies without a model
+  spfit.py             SPFIT/SPCAT .par, .var and .int files
+  diagrams.py          data of the energy-level, Fortrat and Loomis–Wood views
   stats.py             statistics of weighted least squares, independent of molecules
   profilefit.py        whole-spectrum fit: search, refinement, nested sampling
   autoassign.py        automatic assignment
@@ -52,6 +59,7 @@ src/specnu/
 tests/                 unittest suites, one or more per area
 docs/agents/           design notes and reviews
 docs/cleanroom/        clean-room functional specifications (see below)
+tests/parallel.py      runs the test modules side by side, each in its own process
 docs/make_pictures.py  retakes the screenshots of the documentation
 examples/              simulated example spectra and the script that made them
 ```
@@ -96,16 +104,17 @@ segment, such as a band or data-set id.
 | `data/` | POST, DELETE | Rename, select or change the settings of a data set; remove it |
 | `near` | GET | Simulated lines near a position |
 | `assign`, `assignment/`, `assignments/remove` | POST | Add, change and remove assignments |
-| `import/lin` | POST | Read assignments from an SPFIT `.lin` file |
+| `import/lin`, `import/par` | POST | Read assignments from an SPFIT `.lin` file, constants from a `.par` file |
 | `fit`, `fit/accept` | POST | Fit the assigned lines; accept the proposed result |
 | `fit/outliers`, `fit/round`, `fit/values`, `fit/tests`, `fit/derivatives` | POST | The fit tools: reject outliers, round, apply rounded values, parameter tests, derivative check |
+| `fit/levels`, `fit/starts` | POST | Term values; fits from other starting points |
 | `fit/bounds`, `fit/profile`, `fit/assign` | POST | Suggested bounds; whole-spectrum fit; automatic assignment |
 | `fit/job`, `fit/cancel` | GET, POST | Progress of a long fit; cancel it |
 | `table/` | GET | Level and line tables |
 | `open` | POST | Open a project or an old SpecView file |
 | `export/` | GET | Project file, spectra, line lists, assignments, catalogue formats, predicted uncertainties |
 | `cache`, `cache/clear` | GET, POST | Saved calculations |
-| `abinitio/options`, `abinitio/check`, `abinitio/run`, `abinitio/job`, `abinitio/cancel`, `abinitio/isotopes`, `abinitio/apply` | GET, POST | The **Ab initio…** dialog: choices, input check, run, progress, cancel, isotopologues, apply to the project |
+| `abinitio/options`, `abinitio/check`, `abinitio/run`, `abinitio/job`, `abinitio/cancel`, `abinitio/isotopes`, `abinitio/apply`, `abinitio/band` | GET, POST | The **Ab initio…** dialog: choices, input check, run, progress, cancel, isotopologues, apply to the project, set up a vibrational band |
 
 The documentation is served without a token under `/docs/`.
 
@@ -186,6 +195,8 @@ nothing about units.
    Hamiltonian; the [asymmetric top](../models/asymmetric_top.py) shows tridiagonal blocks and
    `solve_blocks`.
 2. Register it in `models/__init__.py` with `register_model(MyModel())`. It then appears in the app.
+   The model menu sorts it by its title and quantum numbers; to choose the heading, set the attribute
+   `family`, and `groups` (constant name → heading) for the constants.
 3. Add an entry to `MOLECULES` in `bench.py`; a test checks that every model has one.
 4. Write tests in `tests/`. Check at least:
    - energies against a closed formula or a brute-force matrix (`numpy.linalg.eigvalsh`);
@@ -248,7 +259,7 @@ turns that into line strengths. `tests/test_docs.py` runs this example.
 
 ## Compiled code
 
-There are three independent DLLs, all optional:
+There are three DLLs, all optional. Each works without the others, but they share some source files:
 
 | Folder | Build | DLL | Switch off |
 |---|---|---|---|
@@ -264,15 +275,48 @@ and, if not, why. If anything is wrong, the numpy code is used.
 | Environment variable | Effect |
 |---|---|
 | `SPECNU_NATIVE=0` | Use no compiled code at all |
-| `SPECNU_ABINITIO_NATIVE=0` | Do not use the ab initio integral kernel |
-| `SPECNU_ABINITIO_THREADS` | Threads of the ab initio kernel (default: all logical processors) |
+| `SPECNU_ABINITIO_NATIVE=0` | Do not use the ab initio kernels |
+| `SPECNU_ABINITIO_THREADS` | Threads of the ab initio kernels (default: all logical processors) |
+| `SPECNU_THREADS` | Upper limit for the threads of all compiled code |
 | `SPECNU_ABINITIO_MEMORY_GB` | Largest size of the two-electron integrals in memory (default 4) |
 | `SPECNU_CACHE=0`, `SPECNU_CACHE_DIR` | Turn off saved calculations, or move their folder |
 
 `native/` holds `kernels.h`, the C++ files and `kernels.asm`. To add a kernel there: declare it in
 `kernels.h`, implement it, raise `SPECNU_ABI` in `kernels.h` and `_ABI` in `native/__init__.py`,
 bind it in `native/__init__.py`, and add a test in `tests/test_native.py` that compares it with the
-numpy version. Parallel loops use `parallel_for`, which runs on the P-cores.
+numpy version.
+
+| Shared file in `native/` | Content | Used by |
+|---|---|---|
+| `pool.h`, `pool.cpp` | Thread pool, `parallel_for`, CPU check; P-cores first, then E-cores | all three DLLs |
+| `leaf.h`, `leaf.cpp` | Inner loops: sums of scaled vectors, three dot products | ab initio, `rovib` |
+
+The ab initio kernels are in `eri.cpp` (two-electron integrals and their gradient), `one.cpp` (one-electron
+integrals), `matrix.cpp` (Coulomb and exchange matrices), `grid.cpp` (functions and functionals on the DFT grid) and
+`abinitio.cpp` (tables and the exported functions).
+
+Rules for a parallel kernel:
+
+- The result must not depend on the number of threads. Either each element is calculated by one thread, or the work is
+  divided into parts that do not depend on the number of threads, each with its own sum, and the sums are added in order.
+- Files compiled with `/arch:AVX2` must not run any code when the DLL is loaded, because the CPU is checked after that.
+- Test it with `tests/guarded.py`, whose arrays end at a page without access.
+
+### Independent calculations side by side
+
+`core.parallel.map_tasks` runs a function for several items on threads and returns the results in order. It divides
+the processors among the tasks, so compiled code called inside does not start more threads than the computer has:
+
+```python
+from specnu.core.parallel import budget, limit, map_tasks
+
+print(map_tasks(lambda x: x * x, [1, 2, 3]))      # [1, 4, 9]
+with limit(2):                                    # compiled code in this block uses at most two threads
+    print(budget())                               # 2
+```
+
+The first failed item raises its exception, and `cancel=` takes a `threading.Event` or a function that returns
+true to stop. Threads help only where the time is spent in numpy or compiled code.
 
 ## Saved calculations
 
@@ -283,7 +327,8 @@ stored results needs a new `FORMAT` number in `cache.py`.
 ## Tests
 
 ```
-python -m unittest                                   # everything
+python tests/parallel.py                             # everything, several modules at once
+python -m unittest                                   # everything, one after another
 python -m unittest tests.test_fit tests.test_docs    # some suites
 $env:SPECNU_NATIVE = "0"; python -m unittest         # without compiled code (PowerShell)
 $env:SPECNU_SLOW = "1"; python -m unittest           # with the slow checks

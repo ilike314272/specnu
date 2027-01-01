@@ -106,11 +106,12 @@ def build(target: pathlib.Path = DLL) -> pathlib.Path:
         run(*CL, "/arch:AVX2", "/Fokernels.obj", HERE / "kernels.cpp")
         for name in ("lines", "blocks", "transport", "batch"):
             run(*CL, "/arch:AVX2", f"/Fo{name}.obj", HERE / f"{name}.cpp")
-        run(*CL, "/Foruntime.obj", HERE / "runtime.cpp")
+        for name in ("runtime", "pool"):
+            run(*CL, f"/Fo{name}.obj", HERE / f"{name}.cpp")
         out = pathlib.Path(tmp, DLL.name)
         run("link", "/nologo", "/DLL", "/Brepro", "/INCREMENTAL:NO", "/OPT:REF", "/OPT:ICF",
             f"/OUT:{out}", "kernels.obj", "lines.obj", "blocks.obj", "transport.obj", "batch.obj",
-            "runtime.obj", "kernels_asm.obj", "advapi32.lib")
+            "runtime.obj", "pool.obj", "kernels_asm.obj", "advapi32.lib")
         install(out, target)
     return target
 

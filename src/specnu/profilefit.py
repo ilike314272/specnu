@@ -829,8 +829,34 @@ class Local:
 
     def fit(self):
         """[(key, value), ...] of the best parameters."""
-        u, _ = _polish(self.prob, self.stages, self.prob.start)
-        return list(zip(self.prob.keys, self.prob.values(u).tolist()))
+        prob = self.prob
+        u, _ = _polish(prob, self.stages, prob.start)
+        best, score = u, self.agreement(dict(zip(prob.keys, prob.values(u))))
+        for start in list(self._others(u)):
+            u, _ = _polish(prob, self.stages, start)
+            value = self.agreement(dict(zip(prob.keys, prob.values(u))))
+            if value > score:
+                best, score = u, value
+        return list(zip(prob.keys, prob.values(best).tolist()))
+
+    def _others(self, found):
+        """More starting points, away from the first solution `found`. Most lines depend on the change of
+        a constant between the states, so a fit that begins with equal states easily ends with the
+        change reversed. Exchange the values of the two states, of one constant at a time and of all."""
+        prob = self.prob
+        v, at = np.asarray(prob.values(found), float), {k: i for i, k in enumerate(prob.keys)}
+        pairs = [(i, at[("excited", *k[1:])]) for k, i in at.items()
+                 if k[0] == "ground" and ("excited", *k[1:]) in at][:6]
+        for swap in [[p] for p in pairs] + ([pairs] if len(pairs) > 1 else []):
+            w = v.copy()
+            for i, j in swap:
+                w[i], w[j] = v[j], v[i]
+            yield np.clip((w - prob.lo) / (prob.hi - prob.lo), 0.02, 0.98)
+            te = at.get(("te", "te", *prob.keys[swap[0][0]][2:]))
+            if te is not None and len(swap) == 1:       # where K changes by 1, the origin moves with it
+                i, j = swap[0]
+                w[te] += v[j] - v[i]
+                yield np.clip((w - prob.lo) / (prob.hi - prob.lo), 0.02, 0.98)
 
     def agreement(self, values):
         """Correlation of the spectrum at `values` (a dict) with the data, 1 if they agree."""

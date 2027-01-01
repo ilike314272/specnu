@@ -45,8 +45,10 @@ from functools import lru_cache
 
 import numpy as np
 
+from ..core.parallel import map_tasks
 from .basis import cart_components, cart_norms
 from .elements import TA_XI, InputError
+from .engine import compiled
 from .functionals import evaluate, lookup
 
 DATA = pathlib.Path(__file__).resolve().parent / "data"
@@ -223,7 +225,7 @@ def becke_weight_derivatives(points, owner, w0, coords, numbers):
 class Grid:
     """Points (bohr) and weights of the molecular grid, and the atom each point belongs to."""
 
-    def __init__(self, molecule, level=3):
+    def __init__(self, molecule, level=3, *, native: bool | None = None):
         if isinstance(level, tuple):
             counts, nang = (level[0],) * 4, level[1]
         else:
@@ -232,21 +234,21 @@ class Grid:
             counts, nang = LEVELS[level]
         ang, aw = angular_grid(nang)
         self.angular = len(ang)
-        pts, wts, owner, raw = [], [], [], []
-        for a, (z, c) in enumerate(zip(molecule.numbers, molecule.coords)):
+        lib = compiled(native)
+
+        def atom(a):
+            z, c = molecule.numbers[a], molecule.coords[a]
             r, rw = treutler_radial(_radial_count(int(z), counts), TA_XI[int(z)])
             p = (r[:, None, None] * ang[None]).reshape(-1, 3) + c
             w0 = (rw[:, None] * aw[None]).ravel()
-            w = w0 * becke_weights(p, a, molecule.coords, molecule.numbers)
+            if lib is not None:
+                w, _ = lib.becke(p, a, w0, molecule.coords, False)
+            else:
+                w = w0 * becke_weights(p, a, molecule.coords, molecule.numbers)
             keep = w > 1e-15
-            pts.append(p[keep])
-            wts.append(w[keep])
-            raw.append(w0[keep])
-            owner.append(np.full(keep.sum(), a))
-        self.points = np.concatenate(pts)
-        self.weights = np.concatenate(wts)
-        self.raw_weights = np.concatenate(raw)
-        self.atom = np.concatenate(owner)
+            return p[keep], w[keep], w0[keep], np.full(keep.sum(), a)
+        parts = map_tasks(atom, range(molecule.natom), 1 if lib is not None else None)
+        self.points, self.weights, self.raw_weights, self.atom = map(np.concatenate, zip(*parts))
         self.coords = molecule.coords.copy()
         self.numbers = molecule.numbers.copy()
 
@@ -315,13 +317,19 @@ def ao_values(basis, points: np.ndarray, deriv: int = 1) -> np.ndarray:
 # ---------------------------------------------------------------------------- XC driver
 
 class XC:
-    """Exchange-correlation part of a Kohn-Sham calculation for one geometry."""
+    """Exchange-correlation part of a Kohn-Sham calculation for one geometry. The grid is worked through in
+    batches, several at a time; their contributions are added in order, so that the result does not depend on
+    the number of threads."""
 
-    def __init__(self, functional: str, molecule, basis, grid=None, batch: int = 20000):
+    def __init__(self, functional: str, molecule, basis, grid=None, batch: int = 2000, *,
+                 native: bool | None = None):
         self.name, (self.terms, self.exact_exchange) = lookup(functional)
         self.gga = any(g for _, _, g in self.terms)
         self.molecule, self.basis = molecule, basis
-        self.grid = grid if isinstance(grid, Grid) else Grid(molecule, 3 if grid is None else grid)
+        self._lib = compiled(native)
+        self._weights = None if self._lib is None else self._lib.term_weights(self.terms)
+        self.grid = grid if isinstance(grid, Grid) else Grid(molecule, 3 if grid is None else grid,
+                                                             native=native)
         self.batch = batch
         self._cache = {}
         deriv = 1 if self.gga else 0
@@ -335,16 +343,20 @@ class XC:
         if key in self._cache:
             return self._cache[key]
         pts = self.grid.points[i:i + self.batch]
-        ao = ao_values(self.basis, pts, deriv)
+        ao = (ao_values if self._lib is None else self._lib.ao_values)(self.basis, pts, deriv)
         if self._keep and deriv == self._deriv:
             self._cache[key] = ao
         return ao
 
+    def _batches(self, fn):
+        """fn(first point) for all batches, in order, without the None of empty ones."""
+        return [r for r in map_tasks(fn, range(0, len(self.grid), self.batch)) if r is not None]
+
     def _densities(self, ao, D):
         phi = ao[0]
         dphi = phi @ D
-        rho = (dphi * phi).sum(1)
-        grad = 2.0 * np.einsum("kgm,gm->gk", ao[1:4], dphi) if self.gga else None
+        rho = np.einsum("gm,gm->g", dphi, phi)
+        grad = 2.0 * np.stack([np.einsum("gm,gm->g", a, dphi) for a in ao[1:4]], 1) if self.gga else None
         return rho, grad, dphi
 
     def _point_values(self, ra, rb, ga, gb, restricted):
@@ -363,42 +375,58 @@ class XC:
         sab = np.where(lowa | lowb, 0.0, sab)
         return evaluate(self.terms, ra, rb, saa, sab, sbb, restricted, True)
 
+    def _selected(self, i, ao, Da, Db, restricted):
+        """Densities of a batch at the points where there is any: (points, ao, weights, (rho, gradient,
+        D phi) of each spin), or None."""
+        a = self._densities(ao, Da)
+        b = a if restricted else self._densities(ao, Db)
+        keep = (a[0] + b[0]) > RHO_MIN
+        if not keep.any():
+            return None
+        w = self.grid.weights[i:i + self.batch]
+        if not keep.all():
+            ao, w = ao[:, keep], w[keep]
+            a = [None if x is None else x[keep] for x in a]
+            b = a if restricted else [None if x is None else x[keep] for x in b]
+        return keep, ao, w, a, b
+
+    @staticmethod
+    def _slopes(w, d, spin, ga, gb):
+        """w df/d(grad rho) of one spin, shape (points, 3)."""
+        own, other = (ga, gb) if spin == 0 else (gb, ga)
+        vs = d[2] if spin == 0 else d[4]
+        return w[:, None] * ((2.0 * vs)[:, None] * own + d[3][:, None] * other)
+
     def compute(self, Da, Db):
         """E_xc and the potential matrices V_alpha, V_beta."""
         restricted = Da is Db
+        if self._weights is not None:
+            return self._lib.xc(self.basis, self.grid, self._weights, Da, Db, restricted)
+
+        def part(i):
+            found = self._selected(i, self._ao(i), Da, Db, restricted)
+            if found is None:
+                return None
+            _, ao, w, (ra, ga, _), (rb, gb, _) = found
+            f, d = self._point_values(ra, rb, ga, gb, restricted)
+            vs = []
+            for spin in range(1 if restricted else 2):
+                x = (0.5 * w * d[spin])[:, None] * ao[0]
+                if self.gga:
+                    vec = self._slopes(w, d, spin, ga, gb)
+                    for k in range(3):
+                        x += vec[:, k, None] * ao[1 + k]
+                m = ao[0].T @ x
+                vs.append(m + m.T)
+            return float((w * f).sum()), vs
         n = self.basis.nbf
         va = np.zeros((n, n))
         vb = va if restricted else np.zeros((n, n))
         exc = 0.0
-        for i in range(0, len(self.grid), self.batch):
-            w = self.grid.weights[i:i + self.batch]
-            ao = self._ao(i)
-            ra, ga, _ = self._densities(ao, Da)
-            if restricted:
-                rb, gb = ra, ga
-            else:
-                rb, gb, _ = self._densities(ao, Db)
-            keep = (ra + rb) > RHO_MIN
-            if not keep.any():
-                continue
-            if not keep.all():
-                ao, w, ra, rb = ao[:, keep], w[keep], ra[keep], rb[keep]
-                if self.gga:
-                    ga, gb = ga[keep], gb[keep]
-            f, d = self._point_values(ra, rb, ga, gb, restricted)
-            exc += float((w * f).sum())
-            for spin, v in ((0, va), (1, vb)):
-                if restricted and spin == 1:
-                    break
-                vr = d[0] if spin == 0 else d[1]
-                x = (0.5 * w * vr)[:, None] * ao[0]
-                if self.gga:
-                    own, other = (ga, gb) if spin == 0 else (gb, ga)
-                    vs = d[2] if spin == 0 else d[4]
-                    vec = (2.0 * vs)[:, None] * own + d[3][:, None] * other
-                    x = x + np.einsum("gk,kgm->gm", w[:, None] * vec, ao[1:4])
-                m = ao[0].T @ x
-                v += m + m.T
+        for e, vs in self._batches(part):
+            exc += e
+            for v, x in zip((va, vb), vs):
+                v += x
         return exc, va, vb
 
     def gradient(self, Da, Db) -> np.ndarray:
@@ -406,70 +434,41 @@ class XC:
         points move with their atoms, and the Becke partition weights change. This is the
         exact derivative of the grid energy, so it matches finite differences."""
         restricted = Da is Db or np.array_equal(Da, Db)
+        if self._weights is not None:
+            return self._lib.xc_gradient(self.basis, self.grid, self._weights, Da, Db, restricted)
         nat = self.molecule.natom
-        g = np.zeros((nat, 3))
         ao_atom = self.basis.ao_atom
-        for i in range(0, len(self.grid), self.batch):
-            w = self.grid.weights[i:i + self.batch]
-            ao = self._ao(i, 2 if self.gga else 1)
-            ra, ga, pa = self._densities(ao, Da)
-            rb, gb, pb = (ra, ga, pa) if restricted else self._densities(ao, Db)
-            keep = (ra + rb) > RHO_MIN
-            if not keep.any():
-                continue
-            ao, w = ao[:, keep], w[keep]
-            ra, rb, pa, pb = ra[keep], rb[keep], pa[keep], pb[keep]
-            if self.gga:
-                ga, gb = ga[keep], gb[keep]
+        slots = ((0, 1, 2), (1, 3, 4), (2, 4, 5))                # second derivative (k, j) -> place
+
+        def part(i):
+            found = self._selected(i, self._ao(i, 2 if self.gga else 1), Da, Db, restricted)
+            if found is None:
+                return None
+            keep, ao, w, a, b = found
+            (ra, ga, pa), (rb, gb, pb) = a, b
             f, d = self._point_values(ra, rb, ga, gb, restricted)
-            term = np.zeros((3, self.basis.nbf))
-            for spin in (0, 1):
-                D = Da if spin == 0 else Db
-                dphi = pa if spin == 0 else pb
-                vr = d[0] if spin == 0 else d[1]
-                # LDA part: sum_g w v_rho d_k phi_mu (D phi)_mu
-                term += np.einsum("g,kgm,gm->km", w * vr, ao[1:4], dphi)
-                if self.gga:
-                    own, other = (ga, gb) if spin == 0 else (gb, ga)
-                    vs = d[2] if spin == 0 else d[4]
-                    vec = w[:, None] * ((2.0 * vs)[:, None] * own + d[3][:, None] * other)
-                    gdphi = np.einsum("kgn,nm->kgm", ao[1:4], D)             # d_j phi D
-                    hess = ao[4:10]
-                    idx = ((0, 1, 2), (1, 3, 4), (2, 4, 5))                  # (k, j) -> slot
-                    for k in range(3):
-                        for j in range(3):
-                            term[k] += np.einsum("g,gm,gm->m", vec[:, j], hess[idx[k][j]], dphi)
-                            term[k] += np.einsum("g,gm,gm->m", vec[:, j], ao[1 + k], gdphi[j])
-            for k in range(3):
-                np.add.at(g[:, k], ao_atom, -2.0 * term[k])
-            # the points move with their atom: d rho(r_g)/dR_owner = grad rho (and the same for
-            # the density gradient with the density Hessian)
             own = self.grid.atom[i:i + self.batch][keep]
-            for spin in (0, 1):
-                D = Da if spin == 0 else Db
-                dphi = pa if spin == 0 else pb
-                vr = d[0] if spin == 0 else d[1]
-                grad_rho = ga if spin == 0 else gb
-                if grad_rho is None:
-                    grad_rho = 2.0 * np.einsum("kgm,gm->gk", ao[1:4], dphi)
-                move = (w * vr)[:, None] * grad_rho
+            g = np.zeros((nat, 3))
+            for spin in range(1 if restricted else 2):
+                D, dphi = (Da, pa) if spin == 0 else (Db, pb)
+                # d(w f)/dR_k = sum_m T_k[point, m]: with v = w df/d(rho), u = w df/d(grad rho),
+                # T_k = (d_k phi) (v D phi + sum_j u_j d_j phi D) + (sum_j u_j d_k d_j phi) (D phi)
+                right = (w * d[spin])[:, None] * dphi
                 if self.gga:
-                    own_g, other = (ga, gb) if spin == 0 else (gb, ga)
-                    vs = d[2] if spin == 0 else d[4]
-                    vec = w[:, None] * ((2.0 * vs)[:, None] * own_g + d[3][:, None] * other)
-                    gd = [ao[1 + j] @ D for j in range(3)]
-                    slots = ((0, 1, 2), (1, 3, 4), (2, 4, 5))
-                    for k in range(3):
-                        for j in range(3):
-                            hrho = 2.0 * ((ao[4 + slots[k][j]] * dphi).sum(1) +
-                                          (ao[1 + k] * gd[j]).sum(1))
-                            move[:, k] += vec[:, j] * hrho
+                    vec = self._slopes(w, d, spin, ga, gb)
+                    right += sum(vec[:, j, None] * ao[1 + j] for j in range(3)) @ D
+                scale = 4.0 if restricted else 2.0
                 for k in range(3):
-                    np.add.at(g[:, k], own, move[:, k])
+                    t = ao[1 + k] * right
+                    if self.gga:
+                        t += sum(vec[:, j, None] * ao[4 + slots[k][j]] for j in range(3)) * dphi
+                    # the functions move with their atoms, and the points with theirs
+                    g[:, k] -= scale * np.bincount(ao_atom, t.sum(0), nat)
+                    g[:, k] += scale * np.bincount(own, t.sum(1), nat)
             # the partition weights change when the atoms move
-            sl = slice(i, i + self.batch)
-            _, dw = becke_weight_derivatives(self.grid.points[sl][keep], own,
-                                             self.grid.raw_weights[sl][keep],
-                                             self.grid.coords, self.grid.numbers)
-            g += np.einsum("gak,g->ak", dw, f)
-        return g
+            at = (self.grid.points[i:i + self.batch][keep], own, self.grid.raw_weights[i:i + self.batch][keep],
+                  self.grid.coords)
+            _, dw = becke_weight_derivatives(*at, self.grid.numbers) if self._lib is None else \
+                self._lib.becke(*at, True)
+            return g + np.einsum("gak,g->ak", dw, f)
+        return sum(self._batches(part), np.zeros((nat, 3)))

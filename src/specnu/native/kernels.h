@@ -2,6 +2,7 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+#include "pool.h"     // cpu_ok, parallel_for
 
 #define SPECNU_ABI 4
 
@@ -11,13 +12,6 @@ enum { SPECNU_CPP = 1, SPECNU_ASM = 2 };
 
 enum Status { OK = 0, BAD_ARGUMENT = 1, NO_AVX2 = 2, NO_MEMORY = 3, NOT_SORTED = 4, NOT_FINITE = 5,
               TOO_MANY = 6, NO_CONVERGENCE = 7 };
-
-// ---- runtime.cpp: compiled for baseline x64, so it is safe to call on any CPU ----
-bool cpu_ok();                                              // AVX2 + FMA, enabled by the OS
-typedef void (*TaskFn)(void* ctx, int64_t index);
-// Runs fn(ctx, 0..tasks-1) on the calling thread plus up to threads-1 pool workers.
-void parallel_for(TaskFn fn, void* ctx, int64_t tasks, int threads);
-int p_core_threads();                                       // default thread count
 
 // ---- kernels.cpp: compiled with /arch:AVX2, only reached after cpu_ok() ----
 int voigt_sum_avx2(double x0, double dx, int64_t n, const double* freq, const double* intensity,

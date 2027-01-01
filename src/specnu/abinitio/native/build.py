@@ -20,7 +20,7 @@ CL = ["cl", "/nologo", "/c", "/O2", "/MT", "/W4", "/WX", "/std:c++17", "/EHsc", 
 
 
 def build(target: pathlib.Path = DLL) -> pathlib.Path:
-    """Compile and link abinitio.cpp and cpu.cpp into `target` and return its path."""
+    """Compile and link the kernels into `target` and return its path."""
     if sys.platform != "win32" or platform.machine().upper() != "AMD64":
         raise BuildError("The ab initio kernel is for Windows on x64 only; "
                          "specnu.abinitio uses numpy instead.")
@@ -29,11 +29,17 @@ def build(target: pathlib.Path = DLL) -> pathlib.Path:
     env = tool_env(bat)
     with tempfile.TemporaryDirectory(prefix="specnu-abinitio-") as tmp:
         run = tool_runner(env, tmp)
-        run(*CL, "/arch:AVX2", "/Foabinitio.obj", HERE / "abinitio.cpp")
-        run(*CL, "/Focpu.obj", HERE / "cpu.cpp")        # no AVX2: it checks whether the CPU has it
+        shared = HERE.parents[1] / "native"
+        for name in ("abinitio", "eri", "one", "matrix", "grid"):
+            run(*CL, "/arch:AVX2", f"/Fo{name}.obj", HERE / f"{name}.cpp")
+        run(*CL, "/arch:AVX2", "/Foleaf.obj", shared / "leaf.cpp")
+        # no AVX2 here: this part checks whether the CPU has it, and holds the thread pool
+        run(*CL, "/Focpu.obj", HERE / "cpu.cpp")
+        run(*CL, "/Fopool.obj", shared / "pool.cpp")
         out = pathlib.Path(tmp, DLL.name)
         run("link", "/nologo", "/DLL", "/Brepro", "/INCREMENTAL:NO", "/OPT:REF", "/OPT:ICF",
-            f"/OUT:{out}", "abinitio.obj", "cpu.obj")
+            f"/OUT:{out}", "abinitio.obj", "eri.obj", "one.obj", "matrix.obj", "grid.obj", "leaf.obj",
+            "cpu.obj", "pool.obj")
         install(out, target)
     return target
 

@@ -132,6 +132,10 @@ class _Parser:
             items = self.expression(stop=(("char", "}"),))
             self.take()
             return _row(items) if items else "<mrow></mrow>"
+        if t and t[0] == "num" and len(t[1]) > 1:       # as in TeX, \frac12 takes one digit at a time
+            self.take()
+            self.i -= 1
+            self.tokens[self.i:self.i + 1] = [("num", t[1][0]), ("num", t[1][1:])]
         return self.atom()
 
     def scripted(self):

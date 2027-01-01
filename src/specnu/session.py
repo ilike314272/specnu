@@ -61,7 +61,7 @@ MAX_NAME = 100
 #: Options of the fit to the assigned lines; see specnu.fit.fit_lines. Energies in session units.
 FIT_OPTIONS = {"default_uncertainty": None, "scale_errors": True, "robust": "none",
                "robust_tuning": None, "outlier_threshold": 3.0, "method": "lm",
-               "max_iterations": 100, "merge_blends": False, "calibrate": {},
+               "max_iterations": 100, "merge_blends": False, "differences": "none", "calibrate": {},
                "constraints": [], "priors": []}
 ROBUST = ("none", "huber", "bisquare", "watson")
 CALIBRATE = ("none", "offset", "scale", "both")
@@ -198,7 +198,8 @@ class Session:
         return {"model": name, "title": "", "units": "cm-1", "mode": "electronic",
                 "te": 22500.0, "constants": {"ground": dict(c), "excited": x},
                 "vary": {"ground": [], "excited": [], "te": True},
-                "params": {k: v[0] for k, v in PARAMETERS.items()}, "assignments": [],
+                "params": {k: v[0] for k, v in PARAMETERS.items()}
+                | dict(zip(SPIN, getattr(m, "default_spin_weights", ()))), "assignments": [],
                 "band": {"id": "b1", "name": "", "on": True, "share": dict.fromkeys(STATES, "")}
                 | {k: v[0] for k, v in BAND_NUMBERS.items()},
                 "bands": [{"id": "b1"}], "data": [], "current_data": "",
@@ -475,6 +476,10 @@ class Session:
                 o[k] = None if v is None else _number(v, where(k), 1e-3, 1e3)
             elif k == "outlier_threshold":
                 o[k] = _number(v, where(k), 0.5, 1e6)
+            elif k == "differences":
+                if v not in ("none", *STATES):
+                    raise InputError("Choose none, ground or excited.", where(k))
+                o[k] = v
             elif k == "method":
                 if v not in ("lm", "gauss-newton"):
                     raise InputError("The method must be lm or gauss-newton.", where(k))
@@ -734,7 +739,8 @@ class Session:
             lines = line_list(m, lower, upper, origin=origin, temperature=p["temperature"],
                               units=units, dipole=dipole, cutoff=p["cutoff"], spin=spin)
             warn = []
-            t = truncation(lower, p["temperature"], units, 1.0 if spin is None else spin)
+            t = 0.0 if getattr(m, "complete", False) else truncation(
+                lower, p["temperature"], units, 1.0 if spin is None else spin)
             if t > 1e-3:
                 warn.append(f"J max is too low: {t:.1%} of the population is in the highest "
                             "J. Lines are missing and intensities are too high.")
@@ -1150,7 +1156,8 @@ class Session:
             return {"n_active": 0, "n_vary": 0, "ready": False,
                     "reason": "The selected band is switched off."}
         n = sum(a["active"] for b in self.bands() for a in b.assignments)
-        p = len(self.varied())
+        only = self._state["fit_options"]["differences"]
+        p = len([k for k in self.varied() if only in ("none", k[0])])
         reason = ("Tick at least one constant to fit." if not p else
                   f"Assign at least {p + 1 - n} more line{'s' * (p + 1 - n > 1)}." if n <= p
                   else "")
@@ -1200,6 +1207,7 @@ class Session:
               "priors": [{"param": key(c["param"]), "value": c["value"], "uncertainty": c["uncertainty"]}
                          for c in o["priors"] if c["param"][2] in on],
               "calibrate": {d: how for d, how in o["calibrate"].items() if d in used} or None,
+              "differences": None if o["differences"] == "none" else o["differences"],
               "robust": None if o["robust"] == "none" else o["robust"],
               "robust_tuning": o["robust_tuning"], "outlier_threshold": o["outlier_threshold"],
               "method": o["method"], "max_iterations": o["max_iterations"]}
@@ -1249,11 +1257,43 @@ class Session:
         fitted = {tuple(k[:2]) for k in kw["vary"] if len(k) == 2}
         fitted |= {tuple(c["param"]) for c in kw["constraints"] if len(c["param"]) == 2}
         states = ("ground",) if s["mode"] == "rotational" else STATES
+        states = tuple(st for st in states if kw["differences"] in (None, st))
         candidates = [(st, c.name) for st in states for c in model.constants
                       if c.kind in FITTABLE and (st, c.name) not in fitted]
-        if s["mode"] != "rotational" and ("te", "te") not in fitted:
+        if s["mode"] != "rotational" and not kw["differences"] and ("te", "te") not in fitted:
             candidates.insert(0, ("te", "te"))
         return parameter_tests(model, candidates=candidates, cancel=cancel, **kw)
+
+    def term_values(self, state: str | None = None, *, cancel=None):
+        """Energies of the upper levels of the current band from its active assignments, each a free
+        parameter, with the ticked lower-state constants fitted in the same step. `state` is
+        "excited" (default), "ground" or "both"; a rotational spectrum always uses "both". See
+        :func:`specnu.termvalues.fit_term_values`."""
+        from .termvalues import fit_term_values
+        with self._lock:
+            s, b = self.state, self._fitted_bands()[0]
+        o, rot = s["fit_options"], s["mode"] == "rotational"
+        state = "both" if rot else state or "excited"
+        lines = [dict(a, blend=a["id"] if a.get("blend") else None) for a in b.assignments if a["active"]]
+        other = {"excited": "ground", "ground": "excited"}.get(state)
+        vary = [(other, n) for n in b.vary[other]] if other else []
+        options = {"cancel": cancel} if vary else {}
+        return fit_term_values(b.model, mode=s["mode"], te=b.te, constants=b.constants, assignments=lines,
+                               state=state, vary=vary, default_uncertainty=o["default_uncertainty"],
+                               scale_errors=o["scale_errors"], **options)
+
+    def multi_start(self, starts: int = 24, bounds=None, *, seed: int = 0, workers=None, cancel=None,
+                    progress=None) -> dict:
+        """The line fit from random starting points within `bounds` (default: :meth:`profile_bounds` of
+        the ticked constants); see :func:`specnu.fit.multi_start`. The session is not changed."""
+        from .fit import multi_start
+        model, kw, _ = self._fit_arguments()
+        if bounds is None:
+            tied = {tuple(c["param"]) for c in kw["constraints"]}
+            keys = [tuple(k) for k in kw["vary"] if tuple(k) not in tied and kw["differences"] in (None, k[0])]
+            bounds = self.profile_bounds(keys)
+        return multi_start(model, starts=starts, bounds=bounds, seed=seed, workers=workers, cancel=cancel,
+                           progress=progress, **kw)
 
     def check_derivatives(self) -> list[dict]:
         """The derivatives of the line fit against finite differences; see
@@ -1352,6 +1392,57 @@ class Session:
             self._commit(new)
             return {"added": len(made) - replaced, "replaced": replaced, "unmatched": unmatched,
                     "note": note}
+
+    def import_par(self, text: str, *, file_units: str = "MHz") -> dict:
+        """Take model, constants and ticked constants of the current band from an SPFIT ``.par`` or
+        ``.var`` file, as one undo step. State 0 of the file is the lower state; with a second
+        state the spectrum is a band between the two, otherwise it is rotational. Constants of a model that
+        SPFIT files cannot hold stay at their defaults. Returns ``{"model", "states", "notes"}``."""
+        from .spfit import read_par, to_constants
+        par = read_par(text)
+        n = min(abs(par["options"][0]["nvib"]), 2)
+        with self._lock:
+            units = self._state["units"]
+            first = to_constants(par, units=units, file_units=file_units)
+            states = [first] + ([to_constants(par, model=first.model, state=1, units=units,
+                                              file_units=file_units)] if n == 2 else [])
+            new = copy.deepcopy(self._state)
+            if new["model"] != first.model:
+                new = self._other_model(new, first.model)
+            names = [c.name for c in get_model(first.model).constants]
+            for st, got in zip(STATES, states if n == 2 else states * 2):
+                new["constants"][st] = {k: tidy(float(v)) for k, v in zip(names, got.constants)}
+                new["vary"][st] = list(got.vary) if st == "ground" or n == 2 else []
+            if n == 2:
+                new["te"] = tidy(states[1].energy - first.energy)
+                new["vary"]["te"] = True
+            new["mode"] = "electronic" if n == 2 else "rotational"
+            self._commit(new)
+        return {"model": first.model, "states": n, "notes": [t for x in states for t in x.notes]}
+
+    def export_par(self) -> tuple[str, str]:
+        """Texts of an SPFIT ``.par`` file with the constants of the current band (the ticked ones are
+        fitted) and of an SPCAT ``.int`` file with its dipole, temperature and partition function."""
+        from .spfit import from_constants, from_dipole, write_int, write_par
+        with self._lock:
+            s, model, r = self._state, self.model, self.simulate()
+            rot, p = s["mode"] == "rotational", s["params"]
+            c = [np.array([s["constants"][st][k.name] for k in model.constants], float) for st in STATES]
+            vary = [(st, n) for st in STATES for n in s["vary"][st]] + ([("te", "te")] if s["vary"]["te"] else [])
+            w = spin_weights(model, p)
+            if w is not None:
+                raise InputError("Nuclear-spin weights are not converted to SPCAT. Set them to 1 and add "
+                                 "them to the .int and .par files by hand.", "params.spin_1")
+            title = s["title"] or "specnu"
+            par = from_constants(s["model"], c[0], None if rot else c[1], te=s["te"], units=s["units"], vary=vary,
+                                 title=title, kmax=max(1, min(int(p["jmax"]), 359)))
+            q = math.exp(log_partition(r.lower, p["temperature"], s["units"]))
+            upper = 0 if rot else 1
+            out = {"title": title, "qrot": q, "fend": int(p["jmax"]) + 1, "str0": -20.0, "str1": -20.0,
+                   "temp": p["temperature"], "fqlim": 2 * float(r.lines.freq.max(initial=1.0))
+                   / U.PER_WAVENUMBER[s["units"]] * U.PER_WAVENUMBER["GHz"],
+                   "dipoles": from_dipole((p["mu_a"], p["mu_b"], p["mu_c"]), upper=upper)}
+            return write_par(par), write_int(out)
 
     def line_records(self) -> list[dict]:
         """Every line of the spectrum with what catalogue formats need: ``freq`` (session units),

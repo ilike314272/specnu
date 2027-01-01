@@ -3,23 +3,13 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <intrin.h>
+#include <new>
+#include "../../native/leaf.h"
+#include "../../native/pool.h"
 
 #define API extern "C" __declspec(dllexport)
 
-API int rovib_abi() { return 1; }
-
-API int rovib_cpu_ok() {
-    int r[4];
-    __cpuid(r, 0);
-    if (r[0] < 7) return 0;
-    __cpuid(r, 1);
-    bool fma = (r[2] >> 12) & 1, osxsave = (r[2] >> 27) & 1, avx = (r[2] >> 28) & 1;
-    if (!(fma && osxsave && avx)) return 0;
-    if ((_xgetbv(0) & 6) != 6) return 0;
-    __cpuidex(r, 7, 0);
-    return (r[1] >> 5) & 1;   // AVX2
-}
+API int rovib_abi() { return 2; }
 
 // Numerov recursion from the wall at `start` towards `stop` (inclusive), step +1 or -1, in the same
 // order of operations as numerov._sweep_py. Values are rescaled by 1e150 when they grow beyond it.
@@ -64,38 +54,66 @@ API void rovib_sinc_kinetic(int64_t n, double dx, double* out) {
         }
 }
 
+namespace {
+
+// out[i] += sum_j e[j] * base[off[j] / 8 + i], i < n
+void sum_rows(int64_t count, const double* base, const int64_t* off, const double* e, double* out, int64_t n) {
+    const int64_t whole = n / 4 * 4;
+    for (int64_t i = 0; i < whole; i += 1 << 20)
+        combine(combine1, (size_t)count, base + i, off, e, out + i, 32, (int)((whole - i < 1 << 20 ? whole - i : 1 << 20) / 4));
+    for (int64_t j = 0; whole < n && j < count; ++j)
+        for (int64_t i = whole; i < n; ++i) out[i] += e[j] * base[off[j] / 8 + i];
+}
+
+struct Product {
+    int64_t n1, n2, n3, k;
+    const double *t1, *t2, *t3, *d, *x;
+    double* y;
+    const int64_t *off1, *off2, *off3;                // distances of the vectors that are summed, in bytes
+    // y for one pair (a, b) of points of the coordinates 1 and 2
+    static void task(void* self, int64_t ab) {
+        const Product& p = *(const Product*)self;
+        const int64_t n2 = p.n2, n3 = p.n3, k = p.k, row = n3 * k, a = ab / n2, b = ab % n2;
+        const double* x = p.x + ab * row;
+        double* y = p.y + ab * row;
+        for (int64_t c = 0; c < n3; ++c)
+            for (int64_t v = 0; v < k; ++v) y[c * k + v] = p.d[ab * n3 + c] * x[c * k + v];
+        for (int64_t from = 0; from < row; from += 1024) {          // what stays in the L1 cache
+            const int64_t n = row - from < 1024 ? row - from : 1024;
+            sum_rows(p.n1, p.x + b * row + from, p.off1, p.t1 + a * p.n1, y + from, n);
+            sum_rows(n2, p.x + a * n2 * row + from, p.off2, p.t2 + b * n2, y + from, n);
+        }
+        if (k == 1) sum_rows(n3, p.t3, p.off3, x, y, n3);           // T3 is symmetric
+        else
+            for (int64_t c = 0; c < n3; ++c) sum_rows(n3, x, p.off3, p.t3 + c * n3, y + c * k, k);
+    }
+};
+
+}  // namespace
+
 // y = (T1 x I x I + I x T2 x I + I x I x T3 + diag(d)) x for k vectors stored as rows of length k:
-// x[(a n2 n3 + b n3 + c) k + v]. The T are symmetric, row-major.
+// x[(a n2 n3 + b n3 + c) k + v]. The T are symmetric, row-major. threads = 0: the P-cores. Every element of y is
+// calculated by one thread in the same way, so the result does not depend on their number.
+API int rovib_dvr3_product(int64_t n1, int64_t n2, int64_t n3, const double* t1, const double* t2, const double* t3,
+                           const double* d, const double* x, double* y, int64_t k, int threads) {
+    if (n1 < 0 || n2 < 0 || n3 < 0 || k < 0) return 1;
+    if (!n1 || !n2 || !n3 || !k) return 0;
+    int64_t* off = new (std::nothrow) int64_t[(size_t)(n1 + n2 + n3)];
+    if (!off) return 2;
+    for (int64_t i = 0; i < n1; ++i) off[i] = i * n2 * n3 * k * 8;
+    for (int64_t i = 0; i < n2; ++i) off[n1 + i] = i * n3 * k * 8;
+    for (int64_t i = 0; i < n3; ++i) off[n1 + n2 + i] = i * (k == 1 ? n3 : k) * 8;
+    Product p{n1, n2, n3, k, t1, t2, t3, d, x, y, off, off + n1, off + n1 + n2};
+    if (n1 * n2 * n3 * k * (n1 + n2 + n3) < 200000) threads = 1;     // less than 50 microseconds
+    parallel_for(Product::task, &p, n1 * n2, threads > 0 ? threads : p_core_threads());
+    delete[] off;
+    return 0;
+}
+
+// The same on one thread, as older versions of the Python part call it.
 API void rovib_dvr3_apply(int64_t n1, int64_t n2, int64_t n3, const double* t1, const double* t2,
                           const double* t3, const double* d, const double* x, double* y, int64_t k) {
-    const int64_t s2 = n3 * k, s1 = n2 * n3 * k, total = n1 * s1;
-    for (int64_t p = 0; p < n1 * n2 * n3; ++p)
-        for (int64_t v = 0; v < k; ++v) y[p * k + v] = d[p] * x[p * k + v];
-    // coordinate 1
-    for (int64_t a = 0; a < n1; ++a)
-        for (int64_t a2 = 0; a2 < n1; ++a2) {
-            double t = t1[a * n1 + a2];
-            const double* src = x + a2 * s1;
-            double* dst = y + a * s1;
-            for (int64_t r = 0; r < s1; ++r) dst[r] += t * src[r];
-        }
-    // coordinate 2
-    for (int64_t a = 0; a < n1; ++a)
-        for (int64_t b = 0; b < n2; ++b)
-            for (int64_t b2 = 0; b2 < n2; ++b2) {
-                double t = t2[b * n2 + b2];
-                const double* src = x + a * s1 + b2 * s2;
-                double* dst = y + a * s1 + b * s2;
-                for (int64_t r = 0; r < s2; ++r) dst[r] += t * src[r];
-            }
-    // coordinate 3
-    for (int64_t ab = 0; ab < n1 * n2; ++ab)
-        for (int64_t c = 0; c < n3; ++c)
-            for (int64_t c2 = 0; c2 < n3; ++c2) {
-                double t = t3[c * n3 + c2];
-                const double* src = x + ab * s2 + c2 * k;
-                double* dst = y + ab * s2 + c * k;
-                for (int64_t v = 0; v < k; ++v) dst[v] += t * src[v];
-            }
-    (void)total;
+    rovib_dvr3_product(n1, n2, n3, t1, t2, t3, d, x, y, k, 1);
 }
+
+API void rovib_shutdown() { stop_pool(); }

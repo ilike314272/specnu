@@ -37,6 +37,9 @@ def main(argv=None) -> int:
     p.add_argument("--opt", action="store_true", help="optimise the geometry")
     p.add_argument("--freq", action="store_true",
                    help="harmonic frequencies, IR intensities, distortion constants")
+    p.add_argument("--anharmonic", action="store_true",
+                   help="anharmonic wavenumbers, ground-state rotational constants, sextic "
+                        "distortion (includes --freq)")
     p.add_argument("--grid", type=int, default=3, help="DFT grid level 1-5 (default 3)")
     p.add_argument("--convergence", choices=["normal", "tight", "verytight"], default=None)
     p.add_argument("--numeric-gradient", action="store_true",
@@ -49,6 +52,8 @@ def main(argv=None) -> int:
     p.add_argument("--json", metavar="FILE", help="write all results as JSON")
     p.add_argument("--verbose", "-v", action="store_true")
     a = p.parse_args(argv)
+    if hasattr(sys.stdout, "reconfigure"):      # a redirected output may not know the letters
+        sys.stdout.reconfigure(errors="replace")
     try:
         if a.xyz == "-":
             text = sys.stdin.read()
@@ -64,7 +69,8 @@ def main(argv=None) -> int:
                 iso[int(k) - 1] = float(v)
             except ValueError:
                 raise InputError(f"Cannot read --isotope {item}; write ATOM=MASS, e.g. 1=18.")
-        res = run(mol, a.method, a.basis, optimize=a.opt, frequencies=a.freq, grid=a.grid,
+        res = run(mol, a.method, a.basis, optimize=a.opt, frequencies=a.freq,
+                  anharmonic=a.anharmonic, grid=a.grid,
                   convergence=a.convergence,
                   gradient="numeric" if a.numeric_gradient else "analytic",
                   frozen_core=a.frozen_core, cartesian=True if a.cartesian else None,

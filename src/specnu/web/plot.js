@@ -5,7 +5,7 @@
 const SUP = { '-': '⁻', 0: '⁰', 1: '¹', 2: '²', 3: '³', 4: '⁴', 5: '⁵', 6: '⁶', 7: '⁷', 8: '⁸', 9: '⁹' };
 const GUTTER = 58, RIGHT = 12, TOP = 10, BOTTOM = 40;
 const CLICK_PX = 4;                       // pointer travel below this is a click, not a drag
-const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+export const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
 /** A step of 1, 2 or 5 times a power of ten giving at most `n` intervals. */
 export function niceStep(span, n) {
@@ -56,8 +56,8 @@ export class Plot {
     this.assignments = []; this.selected = null; this.highlight = null;
     this.units = ''; this.colors = {}; this.seriesColor = () => '#888';
     this.sticks = true; this.overlay = false; this.locked = false; this.simulation = true;
-    this.hasData = false; this.assigning = false; this.snapPx = 0;
-    this.range = { data: [0, 1], sim: [0, 1], stick: 1 };
+    this.hasData = false; this.assigning = false; this.snapPx = 0; this.difference = false;
+    this.range = { data: [0, 1], sim: [0, 1], stick: 1, diff: [-1, 1] };
     this.cursor = null;                   // frequency under the pointer or keyboard cursor
     this.shift = 0;                       // movement of the simulation not yet in `view` (Alt+drag)
     this.linkShift = 0;                   // the same for `assignments`
@@ -157,6 +157,7 @@ export class Plot {
       ...v, lo: v.lo * f, hi: v.hi * f,
       lines: { ...v.lines, freq: v.lines.freq.map(q => q * f) },
       data: v.data.map(d => ({ ...d, x: d.x.map(q => q * f) })),
+      difference: v.difference && { ...v.difference, x: v.difference.x.map(q => q * f) },
     };
   }
 
@@ -203,18 +204,22 @@ export class Plot {
     this.frame = requestAnimationFrame(() => { this.frame = 0; this.paint(); });
   }
 
+  /** Whether measured minus simulated is drawn under the plot. */
+  get showsDifference() { return this.difference && this.hasData && !!this.view?.difference; }
+
   layout() {
-    const bottom = this.h - BOTTOM, total = bottom - TOP;
+    const end = this.h - BOTTOM, rest = this.showsDifference ? clamp((end - TOP) * 0.2, 36, 110) : 0;
+    const bottom = rest ? end - rest - 6 : end, total = bottom - TOP, diff = [end - rest, end];
     const stick = this.sticks ? clamp(total * 0.13, 16, 56) : 0;
     const lane = this.assignments.length ? 20 : 8;
     const body = total - stick - lane - 6;
     if (this.hasData && !this.overlay && this.simulation) {
       const half = body / 2;
       return { data: [TOP, TOP + half], lane: [TOP + half, TOP + half + lane],
-               sim: [TOP + half + lane, TOP + body + lane], stick: [bottom - stick, bottom], split: true };
+               sim: [TOP + half + lane, TOP + body + lane], stick: [bottom - stick, bottom], split: true, diff, end };
     }
     const main = [TOP, TOP + body];
-    return { data: main, sim: main, lane: [main[1], main[1] + lane], stick: [bottom - stick, bottom], split: false };
+    return { data: main, sim: main, lane: [main[1], main[1] + lane], stick: [bottom - stick, bottom], split: false, diff, end };
   }
 
   autoY() {
@@ -234,6 +239,16 @@ export class Plot {
     if (hi >= lo) {
       const pad = (hi - lo) * 0.05 || Math.abs(hi) * 0.05 || 1;
       this.range.data = [lo - pad, hi + pad];
+    }
+    const r = v.difference;
+    if (r) {
+      let big = 0;
+      for (let i = lowerBound(r.x, this.lo); i < r.x.length && r.x[i] <= this.hi; i++) big = Math.max(big, Math.abs(r.min[i]), Math.abs(r.max[i]));
+      this.range.diff = big ? [-1.1 * big, 1.1 * big] : [-1, 1];
+      // Drawn on top of each other, both have the same scale: that of the difference.
+      if (this.difference && this.overlay && r.scale > 0 && hi >= lo) {
+        this.range.sim = this.range.data.map(y => (y - r.baseline) / r.scale);
+      }
     }
     let s = 0;
     v.lines.freq.forEach((f, i) => {
@@ -256,7 +271,7 @@ export class Plot {
     g.clearRect(0, 0, w, h);
     g.font = this.font ?? '12px sans-serif';
     if (!this.locked) this.autoY();
-    const L = this.layout(), right = GUTTER + this.width;
+    const L = this.layout(), right = GUTTER + this.width, v = this.view;
     this.L = L;
 
     this.paintFrequencyAxis(L);
@@ -267,27 +282,34 @@ export class Plot {
       this.paintValueAxis(L.sim, this.range.sim, 'Simulated');
     } else if (!this.simulation) {
       this.paintValueAxis(L.data, this.range.data, 'Measured');
+    } else if (this.showsDifference && v?.difference.scale > 0) {
+      this.paintValueAxis(L.data, this.range.data, 'Measured');
     } else {
       this.rotated('Each scaled to fit', L.sim);
     }
+    if (this.showsDifference) this.paintValueAxis(L.diff, this.range.diff, 'Meas. − sim.');
 
     const clip = ([a, b], f) => {
       g.save(); g.beginPath(); g.rect(GUTTER, a, this.width, b - a); g.clip(); f(); g.restore();
     };
-    const v = this.view;
+    if (this.showsDifference) clip(L.diff, () => {
+      const r = v.difference, y = scale(L.diff, this.range.diff);
+      const a = Math.max(0, lowerBound(r.x, this.lo) - 1), b = Math.min(r.x.length, lowerBound(r.x, this.hi) + 1);
+      trace(g, b - a, i => this.x(r.x[a + i]), i => y(r.min[a + i]), i => y(r.max[a + i]), c.muted);
+    });
     if (v) {
       clip(L.data, () => {
         const y = scale(L.data, this.range.data);
         for (const d of v.data) {
           const a = Math.max(0, lowerBound(d.x, this.lo) - 1);
           const b = Math.min(d.x.length, lowerBound(d.x, this.hi) + 1);
-          this.trace(b - a, i => this.x(d.x[a + i]), i => y(d.min[a + i]), i => y(d.max[a + i]),
+          trace(g, b - a, i => this.x(d.x[a + i]), i => y(d.min[a + i]), i => y(d.max[a + i]),
             this.seriesColor(d.id), (b - a) * 7 < this.width);
         }
       });
       if (this.simulation) clip(L.sim, () => {
         const [a, b] = this.simColumns(), dx = (v.hi - v.lo) / v.max.length, y = scale(L.sim, this.range.sim);
-        this.trace(b - a, i => this.x(v.lo + (a + i + 0.5) * dx + this.shift),
+        trace(g, b - a, i => this.x(v.lo + (a + i + 0.5) * dx + this.shift),
           i => y(v.min[a + i]), i => y(v.max[a + i]), c.sim);
       });
       if (this.sticks) clip(L.stick, () => {
@@ -303,26 +325,7 @@ export class Plot {
     }
     if (this.sticks) this.hline(L.stick[0], c.axis);
     clip([TOP, L.stick[1]], () => this.paintAssignments(L));
-    clip([TOP, L.stick[1]], () => this.paintCursor(L));
-  }
-
-  trace(n, x, lo, hi, color, dots = false) {
-    if (n < 1) return;
-    const g = this.ctx;
-    g.strokeStyle = g.fillStyle = color;
-    g.lineWidth = 1.4; g.lineJoin = 'round';
-    g.beginPath();
-    let last = hi(0);
-    for (let i = 0; i < n; i++) {
-      const px = x(i), a = lo(i), b = hi(i);
-      // Enter each column at its nearer end, so a narrow peak is a solid stroke with no hatching.
-      const [first, then] = Math.abs(a - last) < Math.abs(b - last) ? [a, b] : [b, a];
-      i ? g.lineTo(px, first) : g.moveTo(px, first);
-      if (a !== b) g.lineTo(px, then);
-      last = then;
-    }
-    g.stroke();
-    if (dots) for (let i = 0; i < n; i++) { g.beginPath(); g.arc(x(i), hi(i), 2, 0, 7); g.fill(); }
+    clip([TOP, L.end], () => this.paintCursor(L));
   }
 
   hline(y, color) {
@@ -332,7 +335,7 @@ export class Plot {
   }
 
   paintFrequencyAxis(L) {
-    const { ctx: g, colors: c } = this, y = L.stick[1];
+    const { ctx: g, colors: c } = this, y = L.end;
     const t = ticks(this.lo, this.hi, clamp(Math.floor(this.width / 95), 2, 12));
     g.textAlign = 'center'; g.textBaseline = 'top'; g.lineWidth = 1;
     for (const k of t.list) {
@@ -409,9 +412,9 @@ export class Plot {
     const { ctx: g, colors: c } = this;
     if (this.box) {
       const [a, b] = this.box, x = Math.min(a, b);
-      g.fillStyle = c.accent; g.globalAlpha = 0.15; g.fillRect(x, TOP, Math.abs(b - a), L.stick[1] - TOP);
+      g.fillStyle = c.accent; g.globalAlpha = 0.15; g.fillRect(x, TOP, Math.abs(b - a), L.end - TOP);
       g.globalAlpha = 1; g.strokeStyle = c.accent; g.lineWidth = 1;
-      g.strokeRect(x + 0.5, TOP + 0.5, Math.abs(b - a), L.stick[1] - TOP - 1);
+      g.strokeRect(x + 0.5, TOP + 0.5, Math.abs(b - a), L.end - TOP - 1);
       return;
     }
     if (this.highlight !== null) {
@@ -423,7 +426,7 @@ export class Plot {
     const x = Math.round(this.x(this.cursor)) + 0.5;
     g.strokeStyle = this.assigning ? c.accent : c.muted; g.lineWidth = 1;
     g.setLineDash(this.assigning ? [] : [2, 3]);
-    g.beginPath(); g.moveTo(x, TOP); g.lineTo(x, L.stick[1]); g.stroke(); g.setLineDash([]);
+    g.beginPath(); g.moveTo(x, TOP); g.lineTo(x, L.end); g.stroke(); g.setLineDash([]);
     const peak = this.assigning && this.snapPx ? this.peakNear(this.cursor, this.snapPx * this.perPixel) : null;
     if (peak) {
       const px = this.x(peak[0]), py = scale(L.data, this.range.data)(peak[1]);
@@ -437,7 +440,8 @@ export class Plot {
     const el = this.canvas;
     const at = e => { const r = el.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
     const inPlot = x => x >= GUTTER && x <= GUTTER + this.width;
-    let drag = null;
+    let drag = null, pinch = null;
+    const touches = new Map();            // pointer id -> x of every finger on the plot
 
     el.addEventListener('wheel', e => {
       e.preventDefault();
@@ -454,8 +458,18 @@ export class Plot {
     }, { passive: false });
 
     el.addEventListener('pointerdown', e => {
-      if (e.button !== 0 || drag) return;
       const [x, y] = at(e);
+      if (e.pointerType === 'touch') {
+        touches.set(e.pointerId, x);
+        if (touches.size === 2) {         // two fingers: zoom, and no click when they leave
+          this.cancelDrag();
+          const [a, b] = touches.values();
+          pinch = { f: this.freq((a + b) / 2), gap: Math.max(10, Math.abs(a - b)), span: this.hi - this.lo };
+          this.on.dragstart?.();
+          return;
+        }
+      }
+      if (e.button !== 0 || drag || pinch) return;
       if (!inPlot(x)) return;
       el.setPointerCapture(e.pointerId);
       drag = { x, y, x0: x, y0: y, lo: this.lo, hi: this.hi, moved: false,
@@ -465,6 +479,14 @@ export class Plot {
 
     el.addEventListener('pointermove', e => {
       const [x, y] = at(e);
+      if (touches.has(e.pointerId)) touches.set(e.pointerId, x);
+      if (pinch) {
+        if (touches.size < 2) return;
+        const [a, b] = touches.values(), span = pinch.span * pinch.gap / Math.max(10, Math.abs(a - b));
+        const lo = pinch.f - ((a + b) / 2 - GUTTER) / this.width * span;
+        this.setRange(lo, lo + span, false);
+        return;
+      }
       if (drag && !drag.moved && Math.hypot(x - drag.x0, y - drag.y0) >= CLICK_PX) {
         drag.moved = true;
         el.classList.toggle('panning', drag.kind === 'pan');
@@ -502,8 +524,13 @@ export class Plot {
       }
       this.draw();
     };
-    el.addEventListener('pointerup', e => finish(e, false));
-    el.addEventListener('pointercancel', e => finish(e, true));
+    const lift = e => {
+      if (!touches.delete(e.pointerId) || !pinch) return false;
+      if (!touches.size) { pinch = null; this.cursor = null; this.settle(); this.on.range?.(true); }
+      return true;
+    };
+    el.addEventListener('pointerup', e => { if (!lift(e)) finish(e, false); });
+    el.addEventListener('pointercancel', e => { if (!lift(e)) finish(e, true); });
     this.cancelDrag = () => {
       if (!drag) return false;
       finish({ clientX: 0, clientY: 0 }, true);
@@ -566,10 +593,29 @@ export class Plot {
   }
 }
 
-const scale = ([a, b], [lo, hi]) => v => b - (v - lo) / (hi - lo) * (b - a);
+/** Draw a curve given by the lowest and highest value of each of `n` columns. */
+export function trace(g, n, x, lo, hi, color, dots = false) {
+  if (n < 1) return;
+  g.strokeStyle = g.fillStyle = color;
+  g.lineWidth = 1.4; g.lineJoin = 'round';
+  g.beginPath();
+  let last = hi(0);
+  for (let i = 0; i < n; i++) {
+    const px = x(i), a = lo(i), b = hi(i);
+    // Enter each column at its nearer end, so a narrow peak is a solid stroke with no hatching.
+    const [first, then] = Math.abs(a - last) < Math.abs(b - last) ? [a, b] : [b, a];
+    i ? g.lineTo(px, first) : g.moveTo(px, first);
+    if (a !== b) g.lineTo(px, then);
+    last = then;
+  }
+  g.stroke();
+  if (dots) for (let i = 0; i < n; i++) { g.beginPath(); g.arc(x(i), hi(i), 2, 0, 7); g.fill(); }
+}
+
+export const scale = ([a, b], [lo, hi]) => v => b - (v - lo) / (hi - lo) * (b - a);
 
 /** First index with xs[i] >= v. */
-function lowerBound(xs, v) {
+export function lowerBound(xs, v) {
   let a = 0, b = xs.length;
   while (a < b) { const m = (a + b) >> 1; if (xs[m] < v) a = m + 1; else b = m; }
   return a;

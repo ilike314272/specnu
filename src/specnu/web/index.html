@@ -31,6 +31,8 @@
         <button data-export="exomol-states" title="ExoMol energy levels, in cm⁻¹"><span>Line list, ExoMol .states</span></button>
         <button data-export="exomol-trans" title="ExoMol transitions with Einstein A, in cm⁻¹"><span>Line list, ExoMol .trans</span></button>
         <button data-export="lin" title="SPFIT line file, in the units of the page"><span>Assignments, SPFIT .lin</span></button>
+        <button data-export="par" title="SPFIT parameter file with the constants of this band, in MHz"><span>Constants, SPFIT .par</span></button>
+        <button data-export="int" title="SPCAT file with the dipole, the temperature and the partition function"><span>Intensities, SPCAT .int</span></button>
       </div>
     </div>
     <span class="sep"></span>
@@ -83,6 +85,7 @@
     <div class="row"><label id="model-label" hidden>Model <select id="model"></select></label></div>
 
     <div class="heading"><h2>Constants <small id="const-unit"></small></h2><span class="hint">tick = fit</span></div>
+    <label id="constant-filter-label" hidden><span class="sr">Filter constants</span><input id="constant-filter" type="text" autocomplete="off" spellcheck="false" placeholder="Filter by name or meaning"></label>
     <table id="constants">
       <thead><tr><th scope="col"><span class="sr">Constant</span></th><th scope="col">Ground</th><th scope="col" class="excited">Excited</th></tr></thead>
       <tbody></tbody>
@@ -106,24 +109,45 @@
     <div id="plot-tabs">
       <div id="views" role="tablist" aria-label="Plots"></div>
       <button id="tab-import" class="plain" title="Import data into a new tab">+ Import…</button>
+      <div id="view-switch" role="radiogroup" aria-label="View">
+        <span aria-hidden="true">View</span>
+        <label title="The simulated and the measured spectrum"><input type="radio" name="view" value="spectrum" checked><span>Spectrum</span></label>
+        <label title="Energy levels against J. Click a level to see its transitions"><input type="radio" name="view" value="levels"><span>Energy levels</span></label>
+        <label title="Fortrat diagram: J against the position of every line, by branch"><input type="radio" name="view" value="fortrat"><span>Fortrat</span></label>
+        <label title="Loomis–Wood plot: the spectrum around each line of a branch, one row for each J. Click a peak to assign it"><input type="radio" name="view" value="loomis"><span>Loomis–Wood</span></label>
+      </div>
     </div>
     <div class="toolbar" role="toolbar" aria-label="Plot">
       <div class="group">
-        <button id="back" title="Previous view ([)" aria-label="Previous view">←</button>
-        <button id="forward" title="Next view (])" aria-label="Next view">→</button>
+        <button id="back" data-for="spectrum fortrat" title="Previous range ([)" aria-label="Previous range">←</button>
+        <button id="forward" data-for="spectrum fortrat" title="Next range (])" aria-label="Next range">→</button>
         <button id="zoom-in" title="Zoom in (+)" aria-label="Zoom in">+</button>
         <button id="zoom-out" title="Zoom out (−)" aria-label="Zoom out">−</button>
         <button id="full" title="Show everything (Home or double-click)">Full range</button>
       </div>
-      <div class="group range">
+      <div class="group range" data-for="spectrum fortrat">
         <label><span class="sr">Show from</span><input id="range-lo" type="text" inputmode="decimal" autocomplete="off"></label>
         <span aria-hidden="true">to</span>
         <label><span class="sr">Show to</span><input id="range-hi" type="text" inputmode="decimal" autocomplete="off"></label>
       </div>
+      <div class="group options" data-for="levels" hidden>
+        <label>Against <select id="level-axis"></select></label>
+        <label id="level-group-label">Colour by <select id="level-group"></select></label>
+        <label title="Draw E − B·J(J+1), so that levels of the same ladder lie almost level"><input id="level-reduced" type="checkbox" checked> Subtract B·J(J+1)</label>
+        <label id="level-b-label" title="Empty: the slope of the lowest levels, for each state by itself">B <input id="level-b" type="text" inputmode="decimal" autocomplete="off" placeholder="automatic"> <small data-unit></small></label>
+      </div>
+      <div class="group options" data-for="loomis" hidden>
+        <label>Series <select id="series"></select></label>
+        <button id="series-prev" title="Previous series in the list" aria-label="Previous series">‹</button>
+        <button id="series-next" title="Next series in the list" aria-label="Next series">›</button>
+        <label title="Half the width of each row: how far from the calculated position the spectrum is shown">± <input id="lw-width" type="text" inputmode="decimal" autocomplete="off"> <small data-unit></small></label>
+        <label title="Draw all rows with the same intensity scale. Otherwise each row fills its height."><input id="lw-same" type="checkbox"> Same scale</label>
+      </div>
       <div class="group toggles">
-        <label><input id="sticks" type="checkbox" checked> Lines</label>
-        <label><input id="overlay" type="checkbox"> Overlay</label>
-        <label title="Keep the vertical scale as it is now. Wheel over the left axis to change it."><input id="lock" type="checkbox"> Lock Y</label>
+        <label data-for="spectrum"><input id="sticks" type="checkbox" checked> Lines</label>
+        <label data-for="spectrum"><input id="overlay" type="checkbox"> Overlay</label>
+        <label data-for="spectrum" title="Measured minus simulated spectrum under the plot. The simulation is scaled to the whole data set by least squares, with a constant baseline."><input id="difference" type="checkbox"> Difference</label>
+        <label data-for="spectrum" title="Keep the vertical scale as it is now. Wheel over the left axis to change it."><input id="lock" type="checkbox"> Lock Y</label>
         <button id="help" title="Mouse and keyboard" aria-label="Mouse and keyboard help">?</button>
       </div>
     </div>
@@ -137,6 +161,7 @@
     </div>
     <div id="plot" role="tabpanel">
       <canvas tabindex="0" role="application" aria-label="Spectrum plot. Left and right pan, plus and minus zoom, up and down move between lines, Enter lists the lines at the cursor, Shift+F10 opens the menu." aria-describedby="tip"></canvas>
+      <canvas id="diagram" tabindex="0" role="application" aria-describedby="tip" hidden></canvas>
       <p id="empty" hidden></p>
       <div id="tip" hidden></div>
       <div id="near" class="pop" role="dialog" aria-label="Lines here" tabindex="-1" hidden></div>
@@ -145,6 +170,7 @@
   </section>
 
   <section id="side" aria-label="Assignments and fit">
+    <div id="splitter" role="separator" tabindex="0" aria-label="Size of this panel" aria-controls="side" title="Drag to resize. Double-click for the usual size."></div>
     <div class="tabs" role="tablist">
       <button role="tab" id="tab-assignments" aria-controls="panel-assignments" aria-selected="true">Assignments <span id="n-assigned"></span></button>
       <button role="tab" id="tab-fit" aria-controls="panel-fit" aria-selected="false" tabindex="-1">Fit</button>
@@ -165,7 +191,7 @@
         </tr></thead>
         <tbody></tbody>
       </table></div>
-      <div class="row under"><button id="auto">Assign automatically…</button><button id="import-lin" title="Read assignments from an SPFIT .lin file">Import .lin…</button><button id="clear" hidden>Remove all</button></div>
+      <div class="row under"><button id="auto">Assign automatically…</button><button id="import-lin" title="Read assignments from an SPFIT .lin file">Import .lin…</button><button id="import-par" title="Read the model and its constants from an SPFIT .par or .var file">Import .par…</button><button id="clear" hidden>Remove all</button></div>
     </div>
     <div role="tabpanel" id="panel-fit" aria-labelledby="tab-fit" hidden>
       <div class="row"><label>Method <select id="method">
@@ -191,6 +217,7 @@
         <summary>Options</summary>
         <div class="grid">
           <div><label for="opt-uncertainty" title="Uncertainty of lines without their own. Empty: relative weights, and σ̄ is in the units of the page">Default uncertainty <small data-unit></small></label><input id="opt-uncertainty" type="text" inputmode="decimal" autocomplete="off" placeholder="none"></div>
+          <div><label for="opt-differences" title="Differences between lines that share a level depend on one state only. Use them to fit a state by itself when the other one is perturbed.">Fit to</label><select id="opt-differences"><option value="none">Line positions</option><option value="ground">Lower-state differences</option><option value="excited">Upper-state differences</option></select></div>
           <div><label for="opt-method" title="Levenberg–Marquardt takes only steps that lower χ². Gauss–Newton takes full steps.">Method</label><select id="opt-method"><option value="lm">Levenberg–Marquardt</option><option value="gauss-newton">Gauss–Newton</option></select></div>
           <div><label for="opt-iterations">Maximum iterations</label><input id="opt-iterations" type="text" inputmode="numeric" autocomplete="off"></div>
           <div><label for="opt-outliers" title="Lines with a larger absolute Studentised residual are marked as outliers">Outlier threshold</label><input id="opt-outliers" type="text" inputmode="decimal" autocomplete="off"></div>
@@ -256,6 +283,7 @@
     <div class="row ab-options">
       <label><input id="ab-optimize" type="checkbox" checked> Optimize geometry</label>
       <label title="Also gives IR intensities and the quartic distortion constants. Several times slower."><input id="ab-frequencies" type="checkbox" checked> Harmonic frequencies</label>
+      <label id="ab-anharmonic-label" title="Second-order vibrational perturbation theory (VPT2): anharmonic fundamentals and the vibration–rotation corrections, which give ground-state constants. Many more energies than the harmonic frequencies, so use it for small molecules."><input id="ab-anharmonic" type="checkbox"> Anharmonic constants (VPT2)</label>
     </div>
   </fieldset>
   <p id="ab-check" class="hint" role="status"></p>
@@ -264,6 +292,7 @@
   <div id="ab-result" hidden></div>
   <div class="buttons">
     <button id="ab-apply" hidden title="Put A, B, C, the quartic constants and the dipole components into the target state of the current band (one step, Undo reverts it)">Use these constants</button>
+    <label id="ab-vibration-label" title="Which rotational constants Use these constants takes" hidden><span class="sr">Rotational constants of</span><select id="ab-vibration"></select></label>
     <button id="ab-copy" hidden>Copy summary</button>
     <button id="ab-save" hidden>Save .json</button>
     <span class="grow"></span>

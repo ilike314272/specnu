@@ -1,5 +1,6 @@
 """Take the screenshots of the guide: ``python docs/make_pictures.py``. Add ``new`` to take only
-those of the symmetric top, the hyperfine structure and the documentation site.
+those of the symmetric top, the hyperfine structure and the documentation site, ``ui`` for the
+dialogs, ``main`` for the first pictures, ``views`` for the diagrams that replace the spectrum.
 
 Runs the app and drives a headless Edge or Chrome through its debugging port, with the standard
 library only. Everything shown is simulated data from examples/.
@@ -367,12 +368,13 @@ def ui_pictures():
         page.shot("18-fit-results")
 
     s = specnu.Session()
-    with specnu.launch(s, open_browser=False, block=False) as app, browser(app.url, 1440, 1000) as page:
+    with specnu.launch(s, open_browser=False, block=False) as app, browser(app.url, 1440, 1750) as page:
         page.press("#abinitio-open")
         time.sleep(0.6)
         page.press("#ab-example")
         page.js("document.getElementById('ab-optimize').checked = true;"
                 "document.getElementById('ab-frequencies').checked = true;"
+                "document.getElementById('ab-anharmonic').checked = true;"
                 "document.getElementById('ab-optimize').dispatchEvent(new Event('change'));")
         time.sleep(0.5)
         page.press("#ab-run")
@@ -384,6 +386,37 @@ def ui_pictures():
         page.shot("19-abinitio", "#abinitio")
 
 
+def view_pictures():
+    """The views above the plot: energy levels, Fortrat diagram, Loomis-Wood plot and difference."""
+    sys.path.insert(0, str(ROOT / "examples"))
+    from make_examples import EXAMPLES
+    OUT.mkdir(exist_ok=True)
+    s = specnu.Session()
+    s.load_data(ROOT / "examples" / "asymmetric-top.dat")
+    assign_strongest(s, EXAMPLES["asymmetric-top.dat"][1], 25)
+    s.update({"vary": {"excited": ["A", "B", "C"], "te": True}})
+    with specnu.launch(s, open_browser=False, block=False) as app, browser(app.url) as page:
+        def view(name):
+            page.js(f"document.querySelector('[name=view][value={name}]').click()")
+            time.sleep(1.2)
+        view("levels")
+        page.shot("20-energy-levels")
+        view("fortrat")
+        page.shot("21-fortrat")
+        view("loomis")
+        page.shot("22-loomis-wood")
+        view("spectrum")
+        page.press("#tab-fit")
+        page.press("#fit")
+        time.sleep(2)
+        page.js("[...document.querySelectorAll('#fit-result button')].find(b => b.textContent === 'Accept').click()")
+        time.sleep(0.8)
+        page.press("#tab-assignments")
+        page.press("#difference")
+        time.sleep(1.2)
+        page.shot("23-difference")
+
+
 GUTTER, RIGHT = 58, 12           # margins in web/plot.js
 
 if __name__ == "__main__":
@@ -391,6 +424,10 @@ if __name__ == "__main__":
         new_models()
     elif sys.argv[1:] == ["ui"]:
         ui_pictures()
+    elif sys.argv[1:] == ["views"]:
+        view_pictures()
+    elif sys.argv[1:] == ["main"]:
+        main()
     else:
         main()
         new_models()

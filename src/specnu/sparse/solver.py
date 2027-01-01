@@ -142,6 +142,12 @@ def _spans(n):
     return [(a, min(a + _ROWS, n)) for a in range(0, n, _ROWS)]
 
 
+def _by_rows(n, fn):
+    """fn(slice) for blocks of the n rows, on the pool. For arithmetic element by element; the blocks also
+    keep what belongs together in the cache."""
+    run_blocks(lambda s: fn(slice(*s)), _spans(n))
+
+
 def _inner(U, B):
     """U^H B."""
     if not (U.shape[1] and B.shape[1]):
@@ -252,8 +258,12 @@ class _Preconditioner:
     def __call__(self, R, shift, floor):
         if self.M is None:
             out = np.empty_like(R)
-            for j, (s, f) in enumerate(zip(shift, floor)):
-                out[:, j] = R[:, j] / np.maximum(np.abs(self.diag - s), f)
+
+            def work(rows):
+                d = self.diag[rows]
+                for j, (s, f) in enumerate(zip(shift, floor)):
+                    out[rows, j] = R[rows, j] / np.maximum(np.abs(d - s), f)
+            _by_rows(len(R), work)
             return out
         Z = self.M(R) if callable(self.M) and not hasattr(self.M, "matmat") else self.M @ R
         Z = np.asarray(Z)
@@ -302,12 +312,19 @@ def _correction(apply, X, U, r, theta, shift, res, prec, steps, goal):
         KU = prec(U, shift, floor)
         uKu = _dots(U, KU)
 
+    def columns(B, at):
+        return B if len(at) == B.shape[1] else B[:, at]     # `at` is increasing
+
     def precondition(G, at):
         if not use:
             return G
         Z = prec(G, shift[at], floor[at])
         den = np.where(uKu[at] == 0, 1.0, uKu[at])
-        Z -= KU[:, at] * (_dots(U[:, at], Z) / den)     # keeps u out of K^-1 g (skew projector)
+        f, ku = _dots(columns(U, at), Z) / den, columns(KU, at)
+
+        def skew(s):                                    # keeps u out of K^-1 g (skew projector)
+            Z[s] -= ku[s] * f
+        _by_rows(n, skew)
         return project(Z)
 
     at = np.arange(b)
@@ -322,23 +339,36 @@ def _correction(apply, X, U, r, theta, shift, res, prec, steps, goal):
     final = np.ones(b)
     for step in range(steps):
         W = apply(D)
-        W -= D * shift[at]
+
+        def shifted(s):
+            W[s] -= D[s] * shift[at]
+        _by_rows(n, shifted)
         W = project(W)
         s = _dots(D, W).real
         ok = np.isfinite(s) & np.isfinite(rho) & (s != 0) & (rho != 0)
         alpha = np.where(ok, rho / np.where(ok, s, 1.0), 0.0)
-        G = G - W * alpha
+
+        def residual(s):
+            G[s] -= W[s] * alpha
+        _by_rows(n, residual)
         old = ang
         ang = _norms(G) / np.where(quasi > 0, quasi, 1.0)
         c2 = 1.0 / (1.0 + ang * ang)
         quasi = quasi * ang * np.sqrt(c2)
-        S = S * (c2 * old * old) + D * (c2 * alpha)
+
+        def direction(s):
+            S[s] = S[s] * (c2 * old * old) + D[s] * (c2 * alpha)
+        _by_rows(n, direction)
         ok &= np.isfinite(_dots(S, S).real)
-        T[:, at[ok]] += S[:, ok]
+
+        def solution(s):
+            for i in np.flatnonzero(ok):
+                T[s, at[i]] += S[s, i]
+        _by_rows(n, solution)
         # residual norm of the Rayleigh quotient of u + t
-        t = T[:, at]
+        t = columns(T, at)
         tt = 1.0 + _dots(t, t).real
-        a = theta[at] - shift[at] + _dots(r[:, at], t)
+        a = theta[at] - shift[at] + _dots(columns(r, at), t)
         eig = np.sqrt(np.maximum(((np.abs(a) ** 2 + quasi ** 2) - np.abs(a) ** 2 / tt) / tt, 0))
         final[at] = quasi / np.where(start[at] > 0, start[at], 1.0)
         lin = quasi / np.sqrt(tt)
@@ -346,10 +376,15 @@ def _correction(apply, X, U, r, theta, shift, res, prec, steps, goal):
         best[at] = np.minimum(best[at], eig)
         if not go.any() or step == steps - 1:
             break
-        Z = precondition(G[:, go], at[go])
-        G, at, quasi, ang, S = G[:, go], at[go], quasi[go], ang[go], S[:, go]
+        if not go.all():
+            G, at, quasi, ang, S, D, rho = G[:, go], at[go], quasi[go], ang[go], S[:, go], D[:, go], rho[go]
+        Z = precondition(G, at)
         new = _dots(G, Z).real
-        D = Z + D[:, go] * (new / np.where(rho[go] == 0, 1.0, rho[go]))
+        beta = new / np.where(rho == 0, 1.0, rho)
+
+        def search(s):
+            D[s] = Z[s] + D[s] * beta
+        _by_rows(n, search)
         rho = new
     return T, final
 

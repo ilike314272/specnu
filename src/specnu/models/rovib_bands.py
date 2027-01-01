@@ -472,7 +472,7 @@ class SymmetricTopPolyad:
         tl, tu = tuple(int(x) for x in d[10:10 + nl]), tuple(int(x) for x in d[14:14 + nu])
         par, perp = _top_dipole(int(lower.qn[:, 1].max()), nl, tl, b_lo, int(upper.qn[:, 1].max()), nu, tu,
                                 b_up, d[3:6], d[6:9])
-        terms = [(mu, real_csr(m), 0, 0, 0) for mu, m in ((d[0], par), (d[1], perp)) if mu and np.any(m)]
+        terms = [(mu, m, 0, 0, 0) for mu, m in ((d[0], par), (d[1], perp)) if mu and m.nnz]
         return strengths(terms, lower.vectors[b_lo], upper.vectors[b_up])
 
     def derivatives(self, levels, index):
@@ -496,7 +496,7 @@ class SymmetricTopPolyad:
 
 @lru_cache(8192)
 def _top_dipole(jl, nl, tl, bl, ju, nu, tu, bu, wl, wu):
-    """(parallel, perpendicular) dense matrices between two blocks, rows lower."""
+    """(parallel, perpendicular) matrices between two blocks, rows lower."""
     J, g, p, Tl, _ = SymmetricTopPolyad._layout(jl, nl, tl)[bl]
     J2, g2, p2, Tu, _ = SymmetricTopPolyad._layout(ju, nu, tu)[bu]
     lo, _ = SymmetricTopPolyad._raw(J, nl, tl)
@@ -519,4 +519,4 @@ def _top_dipole(jl, nl, tl, bl, ju, nu, tu, bu, wl, wu):
                 c = where.get((b, k + q, l2))
                 if c is not None:
                     out[kind][r, c] += w * f * cg2(2 * J, 2 * k, 2, 2 * q, 2 * J2, 2 * (k + q))
-    return Tl.T @ out[0] @ Tu, Tl.T @ out[1] @ Tu
+    return tuple(real_csr(Tl.T @ m @ Tu) for m in out)

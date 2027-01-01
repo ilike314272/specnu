@@ -17,75 +17,75 @@
    "name": "Voigt profile",
    "size": "200,000 points, 2,000 lines",
    "seconds": {
-    "numpy": 5.669133499963209,
-    "native, 1 thread": 0.0016633999766781926,
-    "native, P-cores": 0.00041500001680105925
+    "numpy": 5.357139899992035,
+    "native, 1 thread": 0.001626500001293607,
+    "native, P-cores": 0.0004167000006418675
    },
    "median": {
-    "numpy": 5.669133499963209,
-    "native, 1 thread": 0.001787699991837144,
-    "native, P-cores": 0.0004668000037781894
+    "numpy": 5.357139899992035,
+    "native, 1 thread": 0.0016885999939404428,
+    "native, P-cores": 0.00045479999971576035
    },
    "runs": {
     "numpy": 1,
-    "native, 1 thread": 546,
-    "native, P-cores": 2082
+    "native, 1 thread": 585,
+    "native, P-cores": 2047
    }
   },
   {
    "name": "Minimum and maximum for the plot",
    "size": "20,000,000 points to 1,500",
    "seconds": {
-    "numpy": 0.011966499965637922,
-    "native, 1 thread": 0.005752399971242994,
-    "native, P-cores": 0.0030573999974876642
+    "numpy": 0.011142500006826594,
+    "native, 1 thread": 0.005487600006745197,
+    "native, P-cores": 0.0029701000021304935
    },
    "median": {
-    "numpy": 0.013869550020899624,
-    "native, 1 thread": 0.006131700007244945,
-    "native, P-cores": 0.0034370000357739627
+    "numpy": 0.011466600000858307,
+    "native, 1 thread": 0.005592599991359748,
+    "native, P-cores": 0.0030292999945231713
    },
    "runs": {
-    "numpy": 72,
-    "native, 1 thread": 161,
-    "native, P-cores": 287
+    "numpy": 87,
+    "native, 1 thread": 177,
+    "native, P-cores": 326
    }
   },
   {
    "name": "Levels: Asymmetric top, J max 100",
    "size": "10,201 levels",
    "seconds": {
-    "numpy": 0.0547437000204809,
-    "native, 1 thread": 0.02713560004485771,
-    "native, P-cores": 0.012503999983891845
+    "numpy": 0.05025720001140144,
+    "native, 1 thread": 0.027387599999201484,
+    "native, P-cores": 0.012135299999499694
    },
    "median": {
-    "numpy": 0.05719839996891096,
-    "native, 1 thread": 0.02985120002995245,
-    "native, P-cores": 0.014133199991192669
+    "numpy": 0.05173620000277879,
+    "native, 1 thread": 0.02968970000074478,
+    "native, P-cores": 0.013753399995039217
    },
    "runs": {
-    "numpy": 18,
+    "numpy": 20,
     "native, 1 thread": 34,
-    "native, P-cores": 71
+    "native, P-cores": 73
    }
   },
   {
    "name": "Levels: Doublet with spin-rotation, J max 75",
    "size": "11,704 levels",
    "seconds": {
-    "numpy": 0.09582390001742169,
-    "native, 1 thread": 0.08220100001199171,
-    "native, P-cores": 0.03158879996044561
+    "numpy": 0.09122620000562165,
+    "native, 1 thread": 0.07827389999874867,
+    "native, P-cores": 0.03120939999644179
    },
    "median": {
-    "numpy": 0.09913590003270656,
-    "native, 1 thread": 0.0838997999962885,
-    "native, P-cores": 0.032469999976456165
+    "numpy": 0.09271470000385307,
+    "native, 1 thread": 0.07902010000543669,
+    "native, P-cores": 0.03241510000952985
    },
    "runs": {
     "numpy": 11,
-    "native, 1 thread": 12,
+    "native, 1 thread": 13,
     "native, P-cores": 31
    }
   },
@@ -93,37 +93,37 @@
    "name": "Levels: Doublet, no symmetry, J max 75",
    "size": "11,704 levels",
    "seconds": {
-    "numpy": 0.06192009994992986,
-    "native, 1 thread": 0.14067890000296757,
-    "native, P-cores": 0.03427730000112206
+    "numpy": 0.05766740000399295,
+    "native, 1 thread": 0.13398359999700915,
+    "native, P-cores": 0.033167799992952496
    },
    "median": {
-    "numpy": 0.0657309000089299,
-    "native, 1 thread": 0.14227049995679408,
-    "native, P-cores": 0.035631150007247925
+    "numpy": 0.06134070000553038,
+    "native, 1 thread": 0.13640825000038603,
+    "native, P-cores": 0.03470560000278056
    },
    "runs": {
-    "numpy": 16,
-    "native, 1 thread": 7,
-    "native, P-cores": 28
+    "numpy": 17,
+    "native, 1 thread": 8,
+    "native, P-cores": 29
    }
   },
   {
    "name": "Levels: Two coupled doublet states, J max 60",
    "size": "15,128 levels",
    "seconds": {
-    "numpy": 0.10847889998694882,
-    "native, 1 thread": 0.07580290001351386,
-    "native, P-cores": 0.033599300018977374
+    "numpy": 0.10716990000219084,
+    "native, 1 thread": 0.07451410000794567,
+    "native, P-cores": 0.03399120000540279
    },
    "median": {
-    "numpy": 0.11132619995623827,
-    "native, 1 thread": 0.07888620003359392,
-    "native, P-cores": 0.03457869996782392
+    "numpy": 0.10861344999284483,
+    "native, 1 thread": 0.0760513500063098,
+    "native, P-cores": 0.035199899997678585
    },
    "runs": {
-    "numpy": 9,
-    "native, 1 thread": 13,
+    "numpy": 10,
+    "native, 1 thread": 14,
     "native, P-cores": 29
    }
   },
@@ -131,166 +131,166 @@
    "name": "Line list: Asymmetric top, J max 100",
    "size": "46,347 lines at 300 K",
    "seconds": {
-    "numpy": 0.1389624000294134,
-    "native, 1 thread": 0.03103060001740232,
-    "native, P-cores": 0.00938900001347065
+    "numpy": 0.11996759999601636,
+    "native, 1 thread": 0.028318800003034994,
+    "native, P-cores": 0.008681999999680556
    },
    "median": {
-    "numpy": 0.14065105002373457,
-    "native, 1 thread": 0.03172809997340664,
-    "native, P-cores": 0.009806499991100281
+    "numpy": 0.12180749999242835,
+    "native, 1 thread": 0.028747300006216392,
+    "native, P-cores": 0.00893339999311138
    },
    "runs": {
-    "numpy": 8,
-    "native, 1 thread": 32,
-    "native, P-cores": 102
+    "numpy": 9,
+    "native, 1 thread": 35,
+    "native, P-cores": 111
    }
   },
   {
    "name": "Line list: Doublet with spin-rotation, J max 75",
    "size": "33,563 lines at 100 K",
    "seconds": {
-    "numpy": 0.16496720002032816,
-    "native, 1 thread": 0.021570199984125793,
-    "native, P-cores": 0.008342700020875782
+    "numpy": 0.14488079999864567,
+    "native, 1 thread": 0.01983200000540819,
+    "native, P-cores": 0.008031499994103797
    },
    "median": {
-    "numpy": 0.1659436000045389,
-    "native, 1 thread": 0.022648799989838153,
-    "native, P-cores": 0.008725299965590239
+    "numpy": 0.14623280000523664,
+    "native, 1 thread": 0.020119100001465995,
+    "native, P-cores": 0.008269850004580803
    },
    "runs": {
     "numpy": 7,
-    "native, 1 thread": 44,
-    "native, P-cores": 115
+    "native, 1 thread": 50,
+    "native, P-cores": 120
    }
   },
   {
    "name": "Line list: Doublet, no symmetry, J max 75",
    "size": "34,169 lines at 100 K",
    "seconds": {
-    "numpy": 0.1869291000184603,
-    "native, 1 thread": 0.030396199959795922,
-    "native, P-cores": 0.008007799973711371
+    "numpy": 0.16841749999730382,
+    "native, 1 thread": 0.028122200004872866,
+    "native, P-cores": 0.007895100003224798
    },
    "median": {
-    "numpy": 0.18917724999482743,
-    "native, 1 thread": 0.03135519998613745,
-    "native, P-cores": 0.008356599981198087
+    "numpy": 0.1691943500045454,
+    "native, 1 thread": 0.02846519999729935,
+    "native, P-cores": 0.008000900008482859
    },
    "runs": {
     "numpy": 6,
-    "native, 1 thread": 32,
-    "native, P-cores": 116
+    "native, 1 thread": 36,
+    "native, P-cores": 125
    }
   },
   {
    "name": "Line list: Two coupled doublet states, J max 60",
    "size": "113,586 lines at 60 K",
    "seconds": {
-    "numpy": 0.6711435999604873,
-    "native, 1 thread": 0.07739579997723922,
-    "native, P-cores": 0.020810300018638372
+    "numpy": 0.630324700003257,
+    "native, 1 thread": 0.07237239999813028,
+    "native, P-cores": 0.01996379999036435
    },
    "median": {
-    "numpy": 0.6730950000346638,
-    "native, 1 thread": 0.08025589998578653,
-    "native, P-cores": 0.022039700008463115
+    "numpy": 0.6459341000008862,
+    "native, 1 thread": 0.07304614999884507,
+    "native, P-cores": 0.02069380000466481
    },
    "runs": {
     "numpy": 3,
-    "native, 1 thread": 13,
-    "native, P-cores": 46
+    "native, 1 thread": 14,
+    "native, P-cores": 47
    }
   },
   {
    "name": "Line list: Doublet with spin-rotation, J max 150",
    "size": "101,304 lines at 300 K",
    "seconds": {
-    "numpy": 1.3676604999927804,
-    "native, 1 thread": 0.1422255000215955,
-    "native, P-cores": 0.0337135000154376
+    "numpy": 1.2214354999887291,
+    "native, 1 thread": 0.13284859999839682,
+    "native, P-cores": 0.032223600006545894
    },
    "median": {
-    "numpy": 1.3690939999651164,
-    "native, 1 thread": 0.14472859998932108,
-    "native, P-cores": 0.03501369996229187
+    "numpy": 1.2223813000018708,
+    "native, 1 thread": 0.1341777500056196,
+    "native, P-cores": 0.03302840000833385
    },
    "runs": {
     "numpy": 3,
-    "native, 1 thread": 7,
-    "native, P-cores": 29
+    "native, 1 thread": 8,
+    "native, P-cores": 31
    }
   },
   {
    "name": "Whole step: Asymmetric top, J max 30",
    "size": "change A, simulate, plot",
    "seconds": {
-    "numpy": 1.4881588999996893,
-    "native, 1 thread": 0.004655400000046939,
-    "native, P-cores": 0.0036154999979771674
+    "numpy": 1.3819664000038756,
+    "native, 1 thread": 0.004578799998853356,
+    "native, P-cores": 0.0036159000010229647
    },
    "median": {
-    "numpy": 1.4924067999818362,
-    "native, 1 thread": 0.005046649981522933,
-    "native, P-cores": 0.005496099998708814
+    "numpy": 1.385563000003458,
+    "native, 1 thread": 0.004709900007583201,
+    "native, P-cores": 0.0036954999959561974
    },
    "runs": {
     "numpy": 3,
-    "native, 1 thread": 196,
-    "native, P-cores": 179
+    "native, 1 thread": 211,
+    "native, P-cores": 270
    }
   },
   {
    "name": "Whole step: Doublet with spin-rotation, J max 30",
    "size": "change A, simulate, plot",
    "seconds": {
-    "numpy": 4.642471300030593,
-    "native, 1 thread": 0.017664700048044324,
-    "native, P-cores": 0.011833399999886751
+    "numpy": 4.4370382000051904,
+    "native, 1 thread": 0.01628950001031626,
+    "native, P-cores": 0.011664799996651709
    },
    "median": {
-    "numpy": 4.754870900011156,
-    "native, 1 thread": 0.018404800008283928,
-    "native, P-cores": 0.012396999984048307
+    "numpy": 4.440007400000468,
+    "native, 1 thread": 0.017438300004869234,
+    "native, P-cores": 0.01206829999864567
    },
    "runs": {
     "numpy": 3,
-    "native, 1 thread": 54,
-    "native, P-cores": 77
+    "native, 1 thread": 58,
+    "native, P-cores": 83
    }
   },
   {
    "name": "Whole step: Doublet, no symmetry, J max 30",
    "size": "change A, simulate, plot",
    "seconds": {
-    "numpy": 5.0117484999937005,
-    "native, 1 thread": 0.013110400002915412,
-    "native, P-cores": 0.006752600020263344
+    "numpy": 4.548118499995326,
+    "native, 1 thread": 0.011828199989395216,
+    "native, P-cores": 0.006626499991398305
    },
    "median": {
-    "numpy": 5.0117484999937005,
-    "native, 1 thread": 0.013905249972594902,
-    "native, P-cores": 0.007540999969933182
+    "numpy": 4.548836200003279,
+    "native, 1 thread": 0.012399800005368888,
+    "native, P-cores": 0.006770049993065186
    },
    "runs": {
-    "numpy": 1,
-    "native, 1 thread": 72,
-    "native, P-cores": 130
+    "numpy": 3,
+    "native, 1 thread": 81,
+    "native, P-cores": 144
    }
   },
   {
    "name": "Whole step: Two coupled doublet states, J max 30",
    "size": "change A, simulate, plot",
    "seconds": {
-    "numpy": 18.092519900004845,
-    "native, 1 thread": 0.04955520003568381,
-    "native, P-cores": 0.02234519994817674
+    "numpy": 16.690340800007107,
+    "native, 1 thread": 0.05016889999387786,
+    "native, P-cores": 0.02224390000628773
    },
    "median": {
-    "numpy": 18.092519900004845,
-    "native, 1 thread": 0.050457550009014085,
-    "native, P-cores": 0.02307009999640286
+    "numpy": 16.690340800007107,
+    "native, 1 thread": 0.05147700000088662,
+    "native, P-cores": 0.023849799996241927
    },
    "runs": {
     "numpy": 1,
@@ -302,37 +302,37 @@
    "name": "Batch of spectra: Asymmetric top, J max 12",
    "size": "64 spectra of 2,048 points",
    "seconds": {
-    "numpy": 6.549478599976283,
-    "native, 1 thread": 0.03698849998181686,
-    "native, P-cores": 0.00573229999281466
+    "numpy": 6.108219200003077,
+    "native, 1 thread": 0.03429890000552405,
+    "native, P-cores": 0.005655800006934442
    },
    "median": {
-    "numpy": 6.549478599976283,
-    "native, 1 thread": 0.0377351000206545,
-    "native, P-cores": 0.006067700014682487
+    "numpy": 6.108219200003077,
+    "native, 1 thread": 0.03492599999299273,
+    "native, P-cores": 0.005718100001104176
    },
    "runs": {
     "numpy": 1,
-    "native, 1 thread": 27,
-    "native, P-cores": 158
+    "native, 1 thread": 29,
+    "native, P-cores": 172
    }
   },
   {
    "name": "Batch of spectra: Doublet with spin-rotation, J max 12",
    "size": "64 spectra of 2,048 points",
    "seconds": {
-    "numpy": 19.84045179997338,
-    "native, 1 thread": 0.11075669998535886,
-    "native, P-cores": 0.018318199960049242
+    "numpy": 17.988397200009786,
+    "native, 1 thread": 0.10120230000757147,
+    "native, P-cores": 0.018382199996267445
    },
    "median": {
-    "numpy": 19.84045179997338,
-    "native, 1 thread": 0.11137140000937507,
-    "native, P-cores": 0.021248699980787933
+    "numpy": 17.988397200009786,
+    "native, 1 thread": 0.10277969999879133,
+    "native, P-cores": 0.02054235000105109
    },
    "runs": {
     "numpy": 1,
-    "native, 1 thread": 9,
+    "native, 1 thread": 10,
     "native, P-cores": 48
    }
   },
@@ -340,99 +340,289 @@
    "name": "Batch of spectra: Two coupled doublet states, J max 12",
    "size": "32 spectra of 2,048 points",
    "seconds": {
-    "numpy": 44.22953559999587,
-    "native, 1 thread": 0.22371049999492243,
-    "native, P-cores": 0.03532409999752417
+    "numpy": 41.60614840000926,
+    "native, 1 thread": 0.28664789999311324,
+    "native, P-cores": 0.05458280000311788
    },
    "median": {
-    "numpy": 44.22953559999587,
-    "native, 1 thread": 0.22739590000128374,
-    "native, P-cores": 0.03826579998712987
+    "numpy": 41.60614840000926,
+    "native, 1 thread": 0.2880957000015769,
+    "native, P-cores": 0.056640050002897624
    },
    "runs": {
     "numpy": 1,
-    "native, 1 thread": 5,
-    "native, P-cores": 27
+    "native, 1 thread": 4,
+    "native, P-cores": 16
    }
   },
   {
    "name": "Batch of spectra: Linear molecule, any spin, J max 25",
    "size": "64 spectra of 2,048 points",
    "seconds": {
-    "numpy": 1.684924700006377,
-    "native, 1 thread": 0.009474700025748461,
-    "native, P-cores": 0.001607599959243089
+    "numpy": 1.596275500007323,
+    "native, 1 thread": 0.00917479999770876,
+    "native, P-cores": 0.0016171999886864796
    },
    "median": {
-    "numpy": 1.696342600043863,
-    "native, 1 thread": 0.010110199975315481,
-    "native, P-cores": 0.0017370999557897449
+    "numpy": 1.6040061999956379,
+    "native, 1 thread": 0.009328000000095926,
+    "native, P-cores": 0.0016693000070517883
    },
    "runs": {
     "numpy": 3,
-    "native, 1 thread": 99,
-    "native, P-cores": 551
+    "native, 1 thread": 107,
+    "native, P-cores": 585
    }
   },
   {
    "name": "Batch of spectra: Symmetric top, doublet E state, J max 12",
    "size": "32 spectra of 2,048 points",
    "seconds": {
-    "numpy": 5.235218700021505,
-    "native, 1 thread": 0.033818399999290705,
-    "native, P-cores": 0.005508399975951761
+    "numpy": 4.654265999997733,
+    "native, 1 thread": 0.0323872000008123,
+    "native, P-cores": 0.0055114999995566905
    },
    "median": {
-    "numpy": 5.235218700021505,
-    "native, 1 thread": 0.034483600000385195,
-    "native, P-cores": 0.006341600033920258
+    "numpy": 4.659580199993798,
+    "native, 1 thread": 0.032734499996877275,
+    "native, P-cores": 0.0062319999997271225
    },
    "runs": {
-    "numpy": 1,
-    "native, 1 thread": 29,
-    "native, P-cores": 158
+    "numpy": 3,
+    "native, 1 thread": 31,
+    "native, P-cores": 153
    }
   },
   {
    "name": "Sinkhorn divergence",
    "size": "256 spectra of 2,048 points",
    "seconds": {
-    "numpy": 2.297354499984067,
-    "native, 1 thread": 0.3085709000006318,
-    "native, P-cores": 0.036560799984727055
+    "numpy": 2.0113639000046533,
+    "native, 1 thread": 0.21176550000382122,
+    "native, P-cores": 0.030482900008792058
    },
    "median": {
-    "numpy": 2.2993815999943763,
-    "native, 1 thread": 0.3090597499976866,
-    "native, P-cores": 0.039565499988384545
+    "numpy": 2.0273574000020744,
+    "native, 1 thread": 0.213862100004917,
+    "native, P-cores": 0.03555205000884598
    },
    "runs": {
     "numpy": 3,
+    "native, 1 thread": 5,
+    "native, P-cores": 28
+   }
+  },
+  {
+   "name": "Two-electron integrals: ethanol",
+   "size": "72 functions, cc-pVDZ",
+   "seconds": {
+    "numpy": 11.439280500009772,
+    "native, 1 thread": 0.25215010000101756,
+    "native, P-cores": 0.055823999995482154
+   },
+   "median": {
+    "numpy": 11.439280500009772,
+    "native, 1 thread": 0.252459050003381,
+    "native, P-cores": 0.0588897999987239
+   },
+   "runs": {
+    "numpy": 1,
     "native, 1 thread": 4,
-    "native, P-cores": 26
+    "native, P-cores": 17
+   }
+  },
+  {
+   "name": "Energy: water",
+   "size": "24 functions, HF/cc-pVDZ",
+   "seconds": {
+    "numpy": 0.243929999996908,
+    "native, 1 thread": 0.008539999995264225,
+    "native, P-cores": 0.005419500012067147
+   },
+   "median": {
+    "numpy": 0.24961980000080075,
+    "native, 1 thread": 0.008862399990903214,
+    "native, P-cores": 0.005583849997492507
+   },
+   "runs": {
+    "numpy": 4,
+    "native, 1 thread": 113,
+    "native, P-cores": 178
+   }
+  },
+  {
+   "name": "Gradient: water",
+   "size": "24 functions, HF/cc-pVDZ",
+   "seconds": {
+    "numpy": 2.3797218999970937,
+    "native, 1 thread": 0.01585979999799747,
+    "native, P-cores": 0.004737600000225939
+   },
+   "median": {
+    "numpy": 2.3930943999876035,
+    "native, 1 thread": 0.015984300000127405,
+    "native, P-cores": 0.004842349997488782
+   },
+   "runs": {
+    "numpy": 3,
+    "native, 1 thread": 63,
+    "native, P-cores": 204
+   }
+  },
+  {
+   "name": "Energy: water",
+   "size": "24 functions, B3LYP/cc-pVDZ",
+   "seconds": {
+    "numpy": 1.0618745999963721,
+    "native, 1 thread": 0.20243349998781923,
+    "native, P-cores": 0.036351999995531514
+   },
+   "median": {
+    "numpy": 1.0650847000069916,
+    "native, 1 thread": 0.20280780000030063,
+    "native, P-cores": 0.03694320000067819
+   },
+   "runs": {
+    "numpy": 3,
+    "native, 1 thread": 5,
+    "native, P-cores": 27
+   }
+  },
+  {
+   "name": "Gradient: water",
+   "size": "24 functions, B3LYP/cc-pVDZ",
+   "seconds": {
+    "numpy": 2.711133200005861,
+    "native, 1 thread": 0.0450740000087535,
+    "native, P-cores": 0.00896070001181215
+   },
+   "median": {
+    "numpy": 2.723609500011662,
+    "native, 1 thread": 0.04532900000049267,
+    "native, P-cores": 0.009100800001760945
+   },
+   "runs": {
+    "numpy": 3,
+    "native, 1 thread": 23,
+    "native, P-cores": 108
+   }
+  },
+  {
+   "name": "Energy: ethanol",
+   "size": "57 functions, HF/6-31G*",
+   "seconds": {
+    "numpy": 2.1008908999938285,
+    "native, 1 thread": 0.12512229999992996,
+    "native, P-cores": 0.053746099991258234
+   },
+   "median": {
+    "numpy": 2.102892899987637,
+    "native, 1 thread": 0.12593320000451058,
+    "native, P-cores": 0.05449739999312442
+   },
+   "runs": {
+    "numpy": 3,
+    "native, 1 thread": 8,
+    "native, P-cores": 19
+   }
+  },
+  {
+   "name": "Gradient: ethanol",
+   "size": "57 functions, HF/6-31G*",
+   "seconds": {
+    "numpy": 20.635592200007522,
+    "native, 1 thread": 0.1505790000082925,
+    "native, P-cores": 0.02497860000585206
+   },
+   "median": {
+    "numpy": 20.635592200007522,
+    "native, 1 thread": 0.15154520000214688,
+    "native, P-cores": 0.027355500002158806
+   },
+   "runs": {
+    "numpy": 1,
+    "native, 1 thread": 7,
+    "native, P-cores": 37
+   }
+  },
+  {
+   "name": "Energy: ethanol",
+   "size": "57 functions, B3LYP/6-31G*",
+   "seconds": {
+    "numpy": 5.626364199997624,
+    "native, 1 thread": 1.5483085000014398,
+    "native, P-cores": 0.28347509999002796
+   },
+   "median": {
+    "numpy": 5.626364199997624,
+    "native, 1 thread": 1.5506278999964707,
+    "native, P-cores": 0.2848989500052994
+   },
+   "runs": {
+    "numpy": 1,
+    "native, 1 thread": 3,
+    "native, P-cores": 4
+   }
+  },
+  {
+   "name": "Gradient: ethanol",
+   "size": "57 functions, B3LYP/6-31G*",
+   "seconds": {
+    "numpy": 27.016465900000185,
+    "native, 1 thread": 0.36075370000617113,
+    "native, P-cores": 0.055428300009225495
+   },
+   "median": {
+    "numpy": 27.016465900000185,
+    "native, 1 thread": 0.3626042999967467,
+    "native, P-cores": 0.05833330001041759
+   },
+   "runs": {
+    "numpy": 1,
+    "native, 1 thread": 3,
+    "native, P-cores": 17
+   }
+  },
+  {
+   "name": "Product with a grid Hamiltonian",
+   "size": "40 x 40 x 40 points, 10 vectors",
+   "seconds": {
+    "numpy": 0.02727979999326635,
+    "native, 1 thread": 0.009824300010222942,
+    "native, P-cores": 0.0016262999997707084
+   },
+   "median": {
+    "numpy": 0.027602999994996935,
+    "native, 1 thread": 0.010262199997669086,
+    "native, P-cores": 0.0017078000018955208
+   },
+   "runs": {
+    "numpy": 37,
+    "native, 1 thread": 97,
+    "native, P-cores": 574
    }
   },
   {
    "name": "Automatic assignment: 4 parameters",
    "size": "645 lines, 12,001 points",
    "seconds": {
-    "native, P-cores": 0.06724230002146214
+    "native, P-cores": 0.2361924999859184
    },
    "median": {
-    "native, P-cores": 0.06815850001294166
+    "native, P-cores": 0.23945280000043567
    },
    "runs": {
-    "native, P-cores": 15
+    "native, P-cores": 5
    }
   },
   {
    "name": "Profile fit: 4 parameters",
    "size": "645 lines, 12,001 points",
    "seconds": {
-    "native, P-cores": 9.365977399982512
+    "native, P-cores": 8.715866899990942
    },
    "median": {
-    "native, P-cores": 9.365977399982512
+    "native, P-cores": 8.715866899990942
    },
    "runs": {
     "native, P-cores": 1
@@ -442,10 +632,10 @@
    "name": "Jacobi-Davidson, matrix in memory",
    "size": "300,000 rows, 3,299,962 elements",
    "seconds": {
-    "numpy": 16.43976030003978
+    "numpy": 9.845429499997408
    },
    "median": {
-    "numpy": 16.43976030003978
+    "numpy": 9.845429499997408
    },
    "runs": {
     "numpy": 1
@@ -455,10 +645,10 @@
    "name": "Jacobi-Davidson, matrix in compressed memory",
    "size": "300,000 rows, 3,299,962 elements",
    "seconds": {
-    "numpy": 23.131268299999647
+    "numpy": 14.17137169999478
    },
    "median": {
-    "numpy": 23.131268299999647
+    "numpy": 14.17137169999478
    },
    "runs": {
     "numpy": 1
@@ -468,10 +658,10 @@
    "name": "Jacobi-Davidson, matrix on disk",
    "size": "300,000 rows, 3,299,962 elements",
    "seconds": {
-    "numpy": 23.621879399986938
+    "numpy": 15.39056050000363
    },
    "median": {
-    "numpy": 23.621879399986938
+    "numpy": 15.39056050000363
    },
    "runs": {
     "numpy": 1

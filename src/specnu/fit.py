@@ -27,16 +27,19 @@ from __future__ import annotations
 
 import dataclasses
 import math
+import threading
 from dataclasses import dataclass, field
 
 import numpy as np
 from scipy import sparse
 from scipy.linalg import solve_triangular
+from scipy.stats import chi2
 
 from . import stats
 from .core.blas import one_thread
 from .core.tracking import follow
 from .core.limits import MAX_JMAX
+from .core.parallel import Cancelled, map_tasks
 from .session import STATES, Band, InputError, owner
 
 MAX_ITERATIONS = 100
@@ -226,10 +229,37 @@ def _weight(a, scale):
     return w * scale
 
 
-class _Lines:
-    """The assigned lines of one band: calculated frequencies with their derivatives."""
+KINDS = ("line", "level", "difference")
 
-    def __init__(self, band, rot, vary, tracking, weight_scale=1.0):
+
+def _slots(a, rot):
+    """What an observation is made of: ((state, lower quantum numbers), (state, upper quantum
+    numbers), coefficient of Te). Its calculated value is E(upper) - E(lower) + coefficient Te; the
+    lower part is None for a level without a reference."""
+    kind = a.get("kind") or "line"
+    try:
+        if kind == "line":
+            return (("ground", a["lower"]), ("ground" if rot else "excited", a["upper"]), float(not rot))
+        if kind not in KINDS:
+            raise InputError(f"An observation is a {', a '.join(KINDS[:-1])} or a {KINDS[-1]}.", "fit")
+        state = a.get("state", "ground")
+        if state not in (STATES[:1] if rot else STATES):
+            raise InputError("The state of a level must be ground" + (
+                "." if rot else " or excited."), "fit")
+        if kind == "difference":
+            return (state, a["lower"]), (state, a["upper"]), 0.0
+        ref = a.get("reference")
+        return (None if ref is None else ("ground", ref), (state, a["level"]),
+                float(state == "excited"))
+    except KeyError as e:
+        raise InputError(f"A {kind} needs {e.args[0]!r}.", "fit") from None
+
+
+class _Lines:
+    """The observations of one band: calculated values with their derivatives. Most are assigned
+    lines; energies of levels and differences between levels of one state are the other kinds."""
+
+    def __init__(self, band, rot, vary, tracking, weight_scale=1.0, jmax=0):
         self.model, self.vary = band.model, vary
         model, constants, te, assignments = band.model, band.constants, band.te, band.assignments
         self.tracking = tracking == "overlap" or (
@@ -243,9 +273,9 @@ class _Lines:
                 raise InputError(f"Expected {len(names)} {state} constants.", "fit")
             self.constants[state] = c
         self.te = 0.0 if rot else _real(te, "Te")
-        # (constants used, sign in nu) for the lower and the upper level of each line
-        self.sides = (("ground", -1.0), ("ground" if rot else "excited", 1.0))
 
+        self.band, self.first = band.id, 0                  # place of the first line among all
+        self.kinds = [a.get("kind") or "line" for a in assignments]
         self.ids = [a["id"] for a in assignments]
         if len(set(self.ids)) != n:
             raise InputError("Two assignments have the same id.", "fit")
@@ -264,21 +294,31 @@ class _Lines:
         if (self.blend_weight <= 0).any():
             raise InputError("Blend weights must be greater than 0.", "blend_weight")
 
-        self.jmax, self.index = {}, []
-        qns = [self._quantum_numbers([a[k] for a in assignments]) for k in ("lower", "upper")]
+        # (slot: 0 lower, 1 upper; state; sign; rows that have a level of that state there)
+        slots = [_slots(a, rot) for a in assignments]
+        self.te_sign = np.array([x[2] for x in slots])
+        self.sides, self.index, qns = [], [], []
+        for k, sign in enumerate((-1.0, 1.0)):
+            for state in STATES:
+                rows = [i for i, x in enumerate(slots) if x[k] is not None and x[k][0] == state]
+                if rows:
+                    self.sides.append((k, state, sign, slice(None) if len(rows) == n else np.array(rows)))
+                    qns.append(self._quantum_numbers([slots[i][k][1] for i in rows]))
+        self.n = n
+        self.jmax = {}
         needed = getattr(model, "jmax_for", None) or (
             lambda q: int(q[:, model.qn_names.index("J")].max()))
-        for (state, _), qn in zip(self.sides, qns):
-            self.jmax[state] = max(self.jmax.get(state, 0), needed(qn))
+        for (_, state, _, _), qn in zip(self.sides, qns):
+            self.jmax[state] = max(self.jmax.get(state, jmax if state == "ground" else 0), needed(qn))
             if not 0 <= self.jmax[state] <= MAX_JMAX:
                 raise InputError(f"A level is beyond J max, which is at most {MAX_JMAX}.", "fit")
         self._cache = {}
         try:
-            levels = {s: self._levels(s, self.constants[s]) for s in self.constants}
+            levels = {s: self._levels(s, self.constants[s]) for s in self.constants if s in self.jmax}
         except (ValueError, ArithmeticError, np.linalg.LinAlgError):
             raise InputError("The starting constants do not give finite energies.",
                              "fit") from None
-        for (state, _), qn in zip(self.sides, qns):
+        for (_, state, _, _), qn in zip(self.sides, qns):
             where = {tuple(q): i for i, q in enumerate(levels[state].qn.tolist())}
             for q in qn.tolist():
                 if tuple(q) not in where:
@@ -293,7 +333,7 @@ class _Lines:
         self.column = [None if s == "te" else names.index(k) for s, k in self.vary]
         #: Typical size of each derivative over all levels, to judge a constant's leverage.
         self.typical = np.ones(p)
-        for state in {s for s, _ in self.vary} - {"te"}:
+        for state in {s for s, _ in self.vary} & set(levels):
             lv = levels[state]
             rms = np.sqrt((model.derivatives(lv, np.arange(len(lv))) ** 2).mean(0))
             for j, (s, _) in enumerate(self.vary):
@@ -331,15 +371,20 @@ class _Lines:
     def moved_to(self, p):
         """Take the levels at `p` as the new reference."""
         _, c = self._split(p)
-        levels = {s: self._levels(s, v) for s, v in c.items()}
-        for k, (state, _) in enumerate(self.sides):
-            self.index[k], share = self._where(state, levels[state], self.index[k])
-            self.kept[k] = np.minimum(self.kept[k], share)
+        levels = {s: self._levels(s, v) for s, v in c.items() if s in self.jmax}
+        for i, (k, state, _, rows) in enumerate(self.sides):
+            self.index[i], share = self._where(state, levels[state], self.index[i])
+            self.kept[k][rows] = np.minimum(self.kept[k][rows], share)
         self.reference = levels
 
     def labels(self):
-        """Quantum numbers of the (lower, upper) level of every line at the reference."""
-        return [self.reference[s].qn[i].tolist() for (s, _), i in zip(self.sides, self.index)]
+        """Quantum numbers of the (lower, upper) level of every line at the reference, None where
+        an observation has no such level."""
+        out = [[None] * self.n, [None] * self.n]
+        for (k, s, _, rows), i in zip(self.sides, self.index):
+            for row, q in zip(np.arange(self.n)[rows].tolist(), self.reference[s].qn[i].tolist()):
+                out[k][row] = q
+        return out
 
     def _split(self, p):
         te, c = self.te, {s: v.copy() for s, v in self.constants.items()}
@@ -355,10 +400,10 @@ class _Lines:
         te, c = self._split(p)
         try:
             with np.errstate(all="ignore"):
-                calc = te
-                for (s, sign), i in zip(self.sides, self.index):
+                calc = te * self.te_sign
+                for (_, s, sign, rows), i in zip(self.sides, self.index):
                     levels = self._levels(s, c[s])
-                    calc = calc + sign * levels.energy[self._where(s, levels, i)[0]]
+                    calc[rows] += sign * levels.energy[self._where(s, levels, i)[0]]
         except (ValueError, ArithmeticError, np.linalg.LinAlgError):
             return None
         return self.observed - calc if np.isfinite(calc).all() else None
@@ -367,14 +412,16 @@ class _Lines:
         """d nu / d p, shape (lines, constants)."""
         _, c = self._split(p)
         out = np.zeros((len(self.observed), len(self.vary)))
-        for (state, sign), i in zip(self.sides, self.index):
+        for (_, state, sign, rows), i in zip(self.sides, self.index):
             if any(s == state for s, _ in self.vary):
                 levels = self._levels(state, c[state])
                 d = sign * self.model.derivatives(levels, self._where(state, levels, i)[0])
                 for j, (s, _) in enumerate(self.vary):
                     if s == state:
-                        out[:, j] += d[:, self.column[j]]
-        out[:, [s == "te" for s, _ in self.vary]] = 1.0
+                        out[rows, j] += d[:, self.column[j]]
+        for j, (s, _) in enumerate(self.vary):
+            if s == "te":
+                out[:, j] = self.te_sign
         return out
 
 
@@ -431,6 +478,7 @@ class _Problem:
                 continue
             at = [k for k, (s, _, bid) in enumerate(self.vary) if owner(bands, b, s) == bid]
             q = _Lines(b, rot, [self.vary[k][:2] for k in at], tracking, weight_scale)
+            q.first = len(self.ids)
             self.parts.append((q, at))
             self.ids += q.ids if b.id == main else [(b.id, i) for i in q.ids]
             self.typical[at] = np.maximum(self.typical[at], q.typical)
@@ -630,11 +678,100 @@ class _Linear:
         return np.sqrt((half ** 2).sum(0)) / self.scale
 
 
+# ---- combination differences -----------------------------------------------------------------
+
+def combination_differences(assignments, state="ground", *, default_uncertainty=None):
+    """Differences between levels of `state` from assigned lines that share their other level.
+
+    Two lines that end in the same upper level differ by an energy difference of the lower state,
+    whatever the upper level is: nu_0 - nu_i = E''_i - E''_0. For n lines that share a level,
+    the n - 1 differences from one of them (the one that makes all of them positive) are returned.
+    They all contain the error of that line, so they are correlated:
+
+        sigma_i^2 = s_0^2 + s_i^2,    rho_ij = s_0^2 / (sigma_i sigma_j)
+
+    With these correlations the fit is exact: it gives the same constants, errors and chisq as a fit
+    to the lines with one free energy per shared level, and does not depend on the choice of line 0.
+
+    Returns ``(observations, correlations, skipped)``: what :func:`fit_lines` takes as `assignments`
+    and `correlations`, and the ids of the lines that were not used because they are blended or
+    share their level with no other line. Observations that are no lines are passed on. An
+    observation made here has the ids of its two lines under `lines`."""
+    if state not in STATES:
+        raise InputError("The differences must be of the ground or the excited state.", "differences")
+    scale = 1.0 if default_uncertainty is None else 1.0 / _real(
+        default_uncertainty, "The default uncertainty", "uncertainty") ** 2
+    shared, other = ("upper", "lower") if state == "ground" else ("lower", "upper")
+    out, correlations, skipped, groups = [], [], [], {}
+    for a in assignments:
+        if (a.get("kind") or "line") != "line":
+            out.append(a)
+        elif a.get("blend") not in (None, False):
+            skipped.append(a["id"])
+        else:
+            groups.setdefault(tuple(int(v) for v in a[shared]), []).append(a)
+    for lines in groups.values():
+        if len(lines) < 2:
+            skipped += [a["id"] for a in lines]
+            continue
+        sign = 1.0 if state == "ground" else -1.0
+        first, *rest = sorted(lines, key=lambda a: -sign * _real(a["observed"], "Each observed frequency"))
+        s0, made = 1.0 / _weight(first, scale), []
+        for a in rest:
+            sigma = math.sqrt(s0 + 1.0 / _weight(a, scale))
+            made.append((f"{first['id']}|{a['id']}", sigma))
+            out.append({"id": made[-1][0], "kind": "difference", "state": state,
+                        "lower": list(first[other]), "upper": list(a[other]),
+                        "observed": sign * (float(first["observed"]) - float(a["observed"])),
+                        "uncertainty": sigma, "data": a.get("data"),
+                        "lines": [first["id"], a["id"]]})
+        correlations += [(i, j, s0 / (si * sj)) for k, (i, si) in enumerate(made)
+                         for j, sj in made[:k]]
+    return out, correlations, skipped
+
+
+def _to_differences(bands, rot, floated, state, correlations, calibrate, merge_blends,
+                    default_uncertainty, warnings):
+    """Input of :func:`_setup` with the lines of each band replaced by combination differences."""
+    if state not in (STATES[:1] if rot else STATES):
+        raise InputError("The differences must be of the ground or the excited state."
+                         if not rot else "A rotational spectrum has only ground-state differences.",
+                         "differences")
+    if calibrate:
+        raise InputError("Combination differences cannot be fitted together with a calibration.",
+                         "calibrate")
+    if merge_blends:
+        raise InputError("Combination differences cannot treat lines at the same position as blends. "
+                         "Mark the blends; they are left out.", "merge_blends")
+    if correlations:
+        raise InputError("Combination differences have correlations of their own. Use "
+                         "combination_differences() to combine them with others.", "correlations")
+    new, rho, unused, made = [], [], 0, 0
+    for k, b in enumerate(bands):
+        obs, pairs, skipped = combination_differences(b.assignments, state,
+                                                      default_uncertainty=default_uncertainty)
+        new.append(dataclasses.replace(b, assignments=obs))
+        rho += pairs if not k else [((b.id, i), (b.id, j), r) for i, j, r in pairs]
+        unused += len(skipped)
+        made += len(obs)
+    if not made:
+        raise InputError(f"No two assigned lines share {'an upper' if state == 'ground' else 'a lower'} "
+                         "level, so there are no combination differences.", "differences")
+    if unused:
+        warnings.append(f"{unused} assigned line{'s' * (unused > 1)} not used: blended, or the only "
+                        f"one with its {'upper' if state == 'ground' else 'lower'} level.")
+    left_out = [k for k in floated if k[0] != state]
+    if left_out:
+        warnings.append(f"Not fitted, because differences of the {state} state do not depend on "
+                        f"them: {', '.join(_label(s, n) for s, n, _ in left_out)}.")
+    return new, [k for k in floated if k[0] == state], rho
+
+
 # ---- setting up ------------------------------------------------------------------------------
 
 def _setup(model, mode, te, constants, vary, assignments, bands, tracking, *, constraints=(),
            priors=(), calibrate=None, correlations=(), default_uncertainty=None,
-           merge_blends=False, allow_empty=False):
+           merge_blends=False, differences=None, allow_empty=False):
     """Check the input and build the _System. Returns (system, warnings)."""
     if mode not in ("electronic", "rotational"):
         raise InputError("Mode must be electronic or rotational.", "mode")
@@ -649,6 +786,10 @@ def _setup(model, mode, te, constants, vary, assignments, bands, tracking, *, co
     warnings = []
 
     floated = list(dict.fromkeys(_normalise(all_bands, rot, item) for item in vary))
+    if differences is not None:
+        all_bands, floated, correlations = _to_differences(
+            all_bands, rot, floated, differences, correlations, calibrate, merge_blends,
+            default_uncertainty, warnings)
 
     # Constraints: target = factor * source + offset.
     rules = {}
@@ -814,6 +955,11 @@ def _setup(model, mode, te, constants, vary, assignments, bands, tracking, *, co
                      (np.array(pk, int), np.array(pv), np.array(ps)))
     system.keys, system.rules, system.rot, system.given = keys, rules, rot, given
     system.main = all_bands[0].id
+    system.names = {b.id: b.name or b.id or "1" for b in bands} or {"": "1"}
+    #: id -> ids of the two lines, for combination differences made from lines
+    system.sources = {a["id"] if b is all_bands[0] else (b.id, a["id"]): [
+        i if b is all_bands[0] else (b.id, i) for i in a["lines"]]
+        for b in all_bands for a in b.assignments if a.get("kind") == "difference" and "lines" in a}
     n, p = system.n_total, system.n_params
     if n <= p and not allow_empty:
         raise InputError(f"{p} constants need at least {p + 1} assigned lines; "
@@ -828,7 +974,7 @@ def fit_lines(model, *, mode, te, constants, vary, assignments, bands=(), tracki
               progress=None, cancel=None, scale_errors=True, default_uncertainty=None,
               merge_blends=False, correlations=(), constraints=(), priors=(), calibrate=None,
               robust=None, robust_tuning=None, outlier_threshold=3.0, method="lm",
-              step_scale=1.0, max_iterations=None, tolerance=None) -> FitResult:
+              step_scale=1.0, max_iterations=None, tolerance=None, differences=None) -> FitResult:
     """Fit the constants in `vary` to the assigned lines. The arguments are not modified.
 
     `vary` lists ``(state, name)``, with ``("te", "te")`` for the origin. Each assignment has
@@ -836,6 +982,12 @@ def fit_lines(model, *, mode, te, constants, vary, assignments, bands=(), tracki
     residual, or an optional `uncertainty` (one standard deviation, weight = 1 / uncertainty^2).
     Every assignment passed is used; a blend assigned to several transitions counts
     once per transition unless its weights are lowered or it is marked as a blend (below).
+
+    Besides lines, `assignments` may hold energies of levels, ``{"id", "kind": "level", "state",
+    "level", "observed", ...}`` with an optional `reference`, the ground-state level from which the
+    energy counts (default: the zero of the ground state's Hamiltonian; an excited level includes
+    Te), and differences E(upper) - E(lower) between two levels of one state, ``{"id", "kind":
+    "difference", "state", "upper", "lower", "observed", ...}``.
 
     `bands` fits several bands at once. It holds :class:`specnu.session.Band` objects, and the first
     of them stands for the model, constants and assignments given here. Constants of the others are
@@ -872,6 +1024,9 @@ def fit_lines(model, *, mode, te, constants, vary, assignments, bands=(), tracki
     - `robust`: "huber", "bisquare" or "watson" reweights iteratively; `robust_tuning` overrides
       the constant in :data:`specnu.stats.ROBUST`.
     - `outlier_threshold`: lines with a larger |Studentised residual| are flagged.
+    - `differences`: "ground" fits combination differences of the ground state, made from lines
+      that share an upper level, in place of the lines, so that nothing about the excited state
+      matters; "excited" the reverse. See :func:`combination_differences`.
     - `method`: "lm" (Levenberg-Marquardt, default) or "gauss-newton" (undamped steps);
       `step_scale` multiplies each step; `max_iterations` (default MAX_ITERATIONS) and
       `tolerance` (default 1e-6) control convergence.
@@ -898,7 +1053,7 @@ def fit_lines(model, *, mode, te, constants, vary, assignments, bands=(), tracki
     system, warnings = _setup(model, mode, te, constants, vary, assignments, bands, tracking,
                               constraints=constraints, priors=priors, calibrate=calibrate,
                               correlations=correlations, default_uncertainty=default_uncertainty,
-                              merge_blends=merge_blends)
+                              merge_blends=merge_blends, differences=differences)
     prob = system.prob
     before = prob.labels()
     p = system.start.copy()
@@ -947,7 +1102,12 @@ def fit_lines(model, *, mode, te, constants, vary, assignments, bands=(), tracki
     out.warnings[:0] = warnings
     after = prob.labels()
     for k, aid in enumerate(prob.ids):
-        if any(a[k] != b[k] for a, b in zip(before, after)):
+        if all(a[k] == b[k] for a, b in zip(before, after)):
+            continue
+        if differences and aid in system.sources:       # the new labels belong to the two lines
+            for line, labels in zip(system.sources[aid], after):
+                out.relabel[line] = {"lower" if differences == "ground" else "upper": labels[k]}
+        else:
             out.relabel[aid] = {"lower": after[0][k], "upper": after[1][k]}
     lost = int((np.minimum(*prob.kept) < 0.5).sum())
     if out.relabel:
@@ -1088,10 +1248,13 @@ def _result(system, p, raw, r, chisq, lin, iteration, converged, opts, log, robu
     design = {"keys": list(system.keys), "n_float": nf, "T": system._T(),
               "c": np.zeros(len(system.keys)) if system.plain else system.c,
               "main": system.main, "rot": system.rot,
-              "calibration": list(system.calibration)}
-    return FitResult(params, cov, corr, dict(zip(prob.ids, raw.tolist())), chisq,
-                     math.sqrt(float(np.mean(obs_raw ** 2))), sigma, system.n_obs, k, converged,
-                     message, warn, derived=derived, statistics=st, _design=design)
+              "calibration": list(system.calibration), "observations": _describe(system)}
+    out = FitResult(params, cov, corr, dict(zip(prob.ids, raw.tolist())), chisq,
+                    math.sqrt(float(np.mean(obs_raw ** 2))), sigma, system.n_obs, k, converged,
+                    message, warn, derived=derived, statistics=st, _design=design)
+    groups = {by: residual_groups(out, by) for by in ("band", "kind", "data", "branch")}
+    st["groups"] = {by: g for by, g in groups.items() if len(g) > 1}
+    return out
 
 
 def _derived(system, p, cov):
@@ -1144,12 +1307,15 @@ def _statistics(system, p, raw, obs_raw, r, chisq, sigma, lin, cov, corr, params
                "effective_uncertainty": float(sig / math.sqrt(robust[i])) if robust[i] > 0 else None,
                "weighted": float(r[i]), "leverage": float(h[i]), "studentised": float(t[i]),
                "outlier": bool(abs(t[i]) > opts["threshold"]) if np.isfinite(t[i]) else False}
+        if ids[0] in system.sources:
+            row["lines"] = system.sources[ids[0]]
         if system.calibration:
             row["corrected"] = float(corrected[members[0]])
         if system.robust is not None and robust_info:
             row["robust_weight"] = float(robust[i])
         if len(members) > 1:
             b = prob.blend_weight[members]
+            row["spread"] = float(np.ptp(corrected[members] - raw[members]))
             row["components"] = [{"id": prob.ids[m], "calculated": float(corrected[m] - raw[m]),
                                   "blend_weight": float(bw / b.sum())}
                                  for m, bw in zip(members, b)]
@@ -1220,6 +1386,60 @@ def _statistics(system, p, raw, obs_raw, r, chisq, sigma, lin, cov, corr, params
     }
 
 
+_BRANCH = "NOPQRST"
+
+
+def _describe(system):
+    """What each observation is, for statistics by group: ``{"band", "kind", "data", "branch", "subband",
+    "lower", "upper"}`` of the first line of each. The branch is the letter of Delta J (Delta N with
+    spin), the sub-band "K' <- K''" of Ka, K or k."""
+    after, lines = system.prob.labels(), []
+    for q, _ in system.prob.parts:
+        names = list(q.model.qn_names)
+        j = next((n for n in ("N", "J", "2J", "2F") if n in names), None)
+        k = next((n for n in ("Ka", "K", "k") if n in names), None)
+        for a in q.kinds:
+            lo, up = (x[len(lines)] for x in after)
+            d = {"band": system.names.get(q.band, q.band), "kind": a, "data": q.data[len(lines) - q.first],
+                 "branch": None, "subband": None, "lower": lo, "upper": up, "qn_names": names}
+            if lo is not None and up is not None and a != "level":
+                if j:
+                    step = up[names.index(j)] - lo[names.index(j)]
+                    step = step // 2 if j[0] == "2" else step
+                    d["branch"] = _BRANCH[step + 3] if abs(step) <= 3 else f"{step:+d}"
+                if k:
+                    d["subband"] = f"{up[names.index(k)]} <- {lo[names.index(k)]}"
+            lines.append(d)
+    return [lines[m[0]] for m in system.rows]
+
+
+def residual_groups(result: FitResult, by="branch") -> list[dict]:
+    """Statistics of the residuals by group, to see which data fit badly.
+
+    `by` is "branch" (P, Q, R...), "subband" (K' <- K''), "band", "data" (the data set of an observation),
+    "kind", the name of a quantum number for the upper level ("J") or, with two primes, the lower one
+    ("J''"), or a function of the description of an observation (a dict with these keys, `lower`, `upper`
+    and `qn_names`). Observations without the property are left out. See
+    :func:`specnu.stats.group_residuals` for what each entry has."""
+    if not result._design:
+        raise InputError("This result has no list of observations.", "fit")
+    rows, what = result.statistics["residuals"], result._design["observations"]
+    if callable(by):
+        groups = [by(d) for d in what]
+    elif by in ("branch", "subband", "band", "data", "kind"):
+        groups = [d[by] for d in what]
+    else:
+        name, side = (by[:-2], "lower") if by.endswith("''") else (by.rstrip("'"), "upper")
+        if not any(name in d["qn_names"] for d in what):
+            raise InputError(f"There is no quantum number {name}.", "by")
+        groups = [d[side][d["qn_names"].index(name)] if d[side] is not None and name in d["qn_names"] else None
+                  for d in what]
+    at = [i for i, g in enumerate(groups) if g is not None]
+    st = result.statistics
+    return stats.group_residuals([groups[i] for i in at], [rows[i]["residual"] for i in at],
+                                 [rows[i]["weighted"] for i in at], [rows[i]["leverage"] for i in at], st["sigma"])
+
+
 def _join(labels, mask):
     return ", ".join(t for t, m in zip(labels, mask) if m)
 
@@ -1227,7 +1447,7 @@ def _join(labels, mask):
 # ---- tools built on the fit ------------------------------------------------------------------
 
 _SETUP = ("constraints", "priors", "calibrate", "correlations", "default_uncertainty",
-          "merge_blends")
+          "merge_blends", "differences")
 
 
 def _build(model, kw, **extra):
@@ -1409,6 +1629,9 @@ def reject_outliers(model, *, threshold: float = 3.0, max_rejections: int | None
     Lines of other bands are switched off (``active = False``) rather than dropped. One line at a
     time, because one misassigned line can make good lines look bad."""
     threshold = _real(threshold, "The threshold")
+    if kw.get("differences"):
+        raise InputError("A combination difference does not tell which of its two lines is wrong. "
+                         "Reject outliers in a fit of the lines or of term values.", "differences")
     kw = dict(kw, outlier_threshold=threshold)
     assignments, bands, rejected = list(kw.pop("assignments")), list(kw.pop("bands", ())), []
     while True:
@@ -1473,6 +1696,157 @@ def round_and_refit(model, **kw) -> dict:
             "sigma_after": math.sqrt(final["chisq"] / dof0)}
 
 
+def constants_by_group(model, *, by, fit=None, workers=None, **kw) -> dict:
+    """Effective constants of parts of the data, to see where the model breaks down.
+
+    The lines are fitted as a whole first. Then the constants in `fit` (for example ``[("excited", "B")]``,
+    default: all fitted ones) are fitted again to each group of lines by itself, with all others at
+    the values of the whole fit. A constant that drifts with J or K shows a missing distortion term; one that
+    jumps shows a local perturbation.
+
+    `by` is (state, name of a quantum number), e.g. ``("excited", "Ka")``, or a function of an assignment.
+    Only the first band is divided. Returns ``{"whole": FitResult, "groups": [{"group", "n_lines",
+    "sigma", "params": [{"state", "name", "value", "error", "change", "pull"}]}], "constancy": [{"state", "name",
+    "chisq", "dof", "p_value"}]}``. `change` is the difference from the whole fit and `pull` is change / error.
+    `constancy` tests whether all groups agree with their weighted mean; a small p_value means they do not.
+    The whole fit contains each group, so for the right model the pulls are smaller than 1 and p_value
+    is on the cautious side. A group with too few lines has "error" in place of its results. The groups
+    run on several threads."""
+    whole = fit_lines(model, **kw)
+    if kw.get("bands") and len(kw["bands"]) > 1:
+        raise InputError("Divide one band at a time: pass its assignments without bands.", "bands")
+    if kw.get("correlations") or kw.get("differences"):
+        raise InputError("Groups need plain lines, without correlations or combination differences.", "fit")
+    lines = list(kw["assignments"])
+    if callable(by):
+        group_of = by
+    else:
+        state, name = by
+        if state not in STATES or name not in model.qn_names:
+            raise InputError(f"There is no quantum number {name} of a {state} state.", "by")
+        k, side = list(model.qn_names).index(name), "lower" if state == "ground" else "upper"
+
+        def group_of(a):
+            return int(a[side][k]) if a.get(side) is not None else None
+    for p in whole.params[:whole._design["n_float"]] + whole.derived:
+        kw = _with_value(model, kw, (p["state"], p["name"], whole._design["main"]), p["value"])
+    vary = [tuple(k)[:2] for k in (fit or [k[:2] for k in whole._design["keys"][:whole._design["n_float"]]])]
+    groups = {}
+    for a in lines:
+        g = group_of(a)
+        if g is not None:
+            groups.setdefault(g, []).append(a)
+    kw |= {"vary": vary, "scale_errors": False, "priors": (), "robust": None, "calibrate": None,
+           "constraints": ()}
+    factor = whole.sigma if whole.statistics["errors_scaled"] else 1.0
+    start = {(p["state"], p["name"]): p["value"] for p in whole.params[:whole._design["n_float"]]}
+
+    def one(item):
+        g, mine = item
+        out = {"group": g, "n_lines": len(mine)}
+        try:
+            res = fit_lines(model, **dict(kw, assignments=mine))
+        except FitCancelled:
+            raise
+        except InputError as e:
+            return out | {"error": str(e)}
+        out |= {"sigma": res.sigma, "params": []}
+        for p in res.params:
+            error = None if p["error"] is None else p["error"] * factor
+            change = p["value"] - start.get((p["state"], p["name"]), p["start"])
+            out["params"].append({"state": p["state"], "name": p["name"], "value": p["value"], "error": error,
+                                  "change": change, "pull": change / error if error else None})
+        return out
+    rows = map_tasks(one, sorted(groups.items(), key=lambda x: (isinstance(x[0], str), x[0])), workers)
+    tests = []
+    for i, (state, name) in enumerate(vary):
+        good = [r["params"][i] for r in rows if "params" in r and r["params"][i]["error"]]
+        v, w = np.array([p["value"] for p in good]), np.array([p["error"] ** -2.0 for p in good])
+        chisq = float(w @ (v - w @ v / w.sum()) ** 2) if len(v) else 0.0
+        tests.append({"state": state, "name": name, "chisq": chisq, "dof": max(len(v) - 1, 0),
+                      "p_value": float(chi2.sf(chisq, len(v) - 1)) if len(v) > 1 else None})
+    return {"whole": whole, "groups": rows, "constancy": tests}
+
+
+def multi_start(model, *, starts: int = 24, bounds=None, spread: float = 0.02, seed: int = 0, workers=None,
+                progress=None, **kw) -> dict:
+    """Fit from many random starting points, to find out whether the minimum is the only one.
+
+    `bounds` maps fitted constants, named as in `vary`, to (lowest, highest) start value. A constant
+    without bounds starts within ``spread * |value|`` of its given value. The first start is the values as
+    given. The fits run on several threads (`workers`; results do not depend on their number). `kw` are the
+    arguments of :func:`fit_lines`; ``progress(done, starts)`` is called after each fit.
+
+    Returns ``{"best": FitResult, "minima": [...], "starts", "failed", "not_converged"}``. Each of `minima`, the
+    lowest chisq first, is a distinct converged result: ``{"chisq", "sigma", "count" (how many starts
+    led to it), "params" (fitted values), "starts" (numbers of these starts), "fit"}``. Two results are the same
+    if they agree in chisq to 1e-6 relative and in all determined constants within 1 % of their errors.
+    Label tracking matters here: lines keep the levels that they have at each starting point, so bounds
+    wide enough to reorder levels give minima with a different assignment."""
+    starts = int(starts)
+    if not 1 <= starts <= 10000:
+        raise InputError("The number of starts must be between 1 and 10000.", "starts")
+    if not 0 <= _real(spread, "The spread") <= 1:
+        raise InputError("The spread must be between 0 and 1.", "spread")
+    system, _ = _build(model, kw)                           # checks the input once
+    keys, p0 = system.keys[:system.n_float], system.start[:system.n_float]
+    low, high = p0 - spread * np.abs(p0), p0 + spread * np.abs(p0)
+    for key, (a, b) in dict(bounds or {}).items():
+        full = (*key[:2], key[2] if len(key) > 2 else system.main)
+        if full not in keys:
+            raise InputError(f"{_label(*key[:2])} is not fitted, so it has no bounds.", "bounds")
+        a, b = _real(a, "A bound"), _real(b, "A bound")
+        if a > b:
+            raise InputError(f"The bounds of {_label(*key[:2])} are in the wrong order.", "bounds")
+        low[keys.index(full)], high[keys.index(full)] = a, b
+    points = low + (high - low) * np.random.default_rng(seed).random((starts, len(keys)))
+    points[0] = p0
+    lock, done = threading.Lock(), [0]
+
+    def one(p):
+        mine = kw
+        for key, v in zip(keys, p):
+            mine = _with_value(model, mine, key, float(v))
+        try:
+            out = fit_lines(model, **mine)
+        except FitCancelled:
+            raise
+        except InputError:
+            out = None
+        with lock:
+            done[0] += 1
+            if progress:
+                progress(done[0], starts)
+        return out
+    try:
+        results = map_tasks(one, points, workers, cancel=kw.get("cancel"))
+    except Cancelled:
+        raise FitCancelled from None
+    minima = []
+    order = sorted((i for i, r in enumerate(results) if r is not None and r.converged),
+                   key=lambda i: (results[i].chisq, i))
+    noise = system.noise ** 2
+    for i in order:
+        r = results[i]
+        for m in minima:
+            s = m["fit"]
+            if abs(r.chisq - s.chisq) <= 1e-6 * s.chisq + noise and all(
+                    p["error"] is None or q["error"] is None
+                    or abs(p["value"] - q["value"]) <= 0.01 * q["error"] + 1e-9 * abs(q["value"])
+                    for p, q in zip(r.params, s.params)):
+                m["starts"].append(i)
+                m["count"] += 1
+                break
+        else:
+            minima.append({"chisq": r.chisq, "sigma": r.sigma, "count": 1, "starts": [i], "fit": r,
+                           "params": [p["value"] for p in r.params]})
+    if not minima:
+        raise InputError("No start led to a converged fit. Use narrower bounds.", "bounds")
+    failed = sum(r is None for r in results)
+    return {"best": minima[0]["fit"], "minima": minima, "starts": starts, "failed": failed,
+            "not_converged": starts - failed - len(order)}
+
+
 def compare_fits(smaller: FitResult, larger: FitResult) -> dict:
     """F-test and information criteria for two nested fits to the same observations; `larger`
     has the extra parameters. ``delta_*`` are larger minus smaller: negative favours the larger."""
@@ -1527,6 +1901,7 @@ def parameter_tests(model, *, candidates=(), alpha: float = 0.05, **kw) -> dict:
                      "information": base.statistics["information"]}, "tests": tests}
 
 
-__all__ = ["FitCancelled", "FitResult", "check_derivatives", "compare_fits", "evaluate_lines",
-           "fit_lines", "parameter_tests", "predict_errors", "predict_level_errors",
-           "reject_outliers", "round_and_refit"]
+__all__ = ["FitCancelled", "FitResult", "check_derivatives", "combination_differences", "compare_fits",
+           "constants_by_group", "evaluate_lines",
+           "fit_lines", "multi_start", "parameter_tests", "predict_errors", "predict_level_errors",
+           "reject_outliers", "residual_groups", "round_and_refit"]

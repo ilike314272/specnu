@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from ..core.parallel import map_tasks
 from .constants import FREQ_CM, IR_KMMOL
 
 
@@ -95,18 +96,22 @@ def analyze(molecule, hessian: np.ndarray, dipole_derivs: np.ndarray | None = No
 
 def finite_difference_hessian(grad_fn, molecule, step: float = 0.005):
     """Hessian from central differences of gradients; grad_fn(mol) -> (gradient, dipole or
-    None). Returns (hessian (3N,3N), dipole derivatives (3N,3) or None)."""
+    None), called for several geometries at a time on different threads. Returns (hessian
+    (3N,3N), dipole derivatives (3N,3) or None)."""
     n = 3 * molecule.natom
     h = np.zeros((n, n))
     dmu = np.zeros((n, 3))
     have_mu = True
+
+    def displaced(task):
+        i, s = task
+        c = molecule.coords.copy().ravel()
+        c[i] += s
+        g, mu = grad_fn(molecule.copy(coords=c.reshape(-1, 3)))
+        return np.asarray(g).ravel(), mu
+    results = map_tasks(displaced, [(i, s) for i in range(n) for s in (step, -step)])
     for i in range(n):
-        out = []
-        for s in (step, -step):
-            c = molecule.coords.copy().ravel()
-            c[i] += s
-            g, mu = grad_fn(molecule.copy(coords=c.reshape(-1, 3)))
-            out.append((np.asarray(g).ravel(), mu))
+        out = results[2 * i:2 * i + 2]
         h[:, i] = (out[0][0] - out[1][0]) / (2 * step)
         if out[0][1] is None:
             have_mu = False

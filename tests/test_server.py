@@ -87,7 +87,8 @@ class Api(ServerCase):
                           "param_limits", "bands", "datasets", "assignments", "stats", "fit"}
         assert "assignments" not in d["state"]
         assert d["model"]["qn_names"] == ["J", "Ka", "Kc"]
-        assert d["models"][0] == {"name": "asymmetric-top", "title": d["model"]["title"]}
+        assert {"name": "asymmetric-top", "title": d["model"]["title"],
+                "family": "Asymmetric tops"} in d["models"]
         assert "spin-rotation" in [m["name"] for m in d["models"]]
         assert d["param_limits"]["temperature"] == [0.001, 100000.0]
         s = d["stats"]

@@ -14,7 +14,7 @@ import threading
 import numpy as np
 
 _DLL = pathlib.Path(__file__).with_name("specnu_rovib.dll")
-_ABI = 1
+_ABI = 2
 _lock = threading.Lock()
 _state: tuple | None = None
 
@@ -39,7 +39,8 @@ def _open(path) -> tuple:
                 ("cpu_ok", i32, []),
                 ("numerov_sweep", i32, [ptr, i64, f64, i64, i64, i64, ptr]),
                 ("sinc_kinetic", None, [i64, f64, ptr]),
-                ("dvr3_apply", None, [i64, i64, i64, ptr, ptr, ptr, ptr, ptr, ptr, i64])]:
+                ("dvr3_product", i32, [i64, i64, i64, ptr, ptr, ptr, ptr, ptr, ptr, i64, i32]),
+                ("shutdown", None, [])]:
             fn = getattr(dll, "rovib_" + name)
             fn.restype, fn.argtypes = res, args
         if not dll.rovib_cpu_ok():
@@ -92,13 +93,20 @@ def sinc_kinetic(n: int, dx: float) -> np.ndarray:
     return out
 
 
-def dvr3_apply(t1, t2, t3, diag, x, out=None) -> np.ndarray:
+def dvr3_apply(t1, t2, t3, diag, x, out=None, *, _threads=0) -> np.ndarray:
     """y = (T1 x I x I + I x T2 x I + I x I x T3 + diag) x for a block of vectors x, shape
-    (n1 n2 n3, k): the compiled twin of specnu.rovib.triatomic.product_apply."""
+    (n1 n2 n3, k), with symmetric T: the compiled twin of specnu.rovib.triatomic.product_apply. Runs on the
+    P-cores; the result does not depend on the number of threads."""
+    from ...core.parallel import budget
     t1, t2, t3, diag = _f64(t1), _f64(t2), _f64(t3), _f64(diag)
     n1, n2, n3 = len(t1), len(t2), len(t3)
+    if (t1.shape, t2.shape, t3.shape) != ((n1, n1), (n2, n2), (n3, n3)) or diag.shape != (n1 * n2 * n3,):
+        raise ValueError("The matrices, the diagonal and the grid do not fit together.")
     x = np.require(np.asarray(x, np.float64).reshape(n1 * n2 * n3, -1), np.float64, "CA")
     y = np.empty_like(x) if out is None else out
-    _load().rovib_dvr3_apply(n1, n2, n3, t1.ctypes.data, t2.ctypes.data, t3.ctypes.data,
-                             diag.ctypes.data, x.ctypes.data, y.ctypes.data, x.shape[1])
+    if y.shape != x.shape or y.dtype != np.float64 or not y.flags.c_contiguous or np.shares_memory(x, y):
+        raise ValueError("`out` must be a C-contiguous float64 array of the shape of x, and not x itself.")
+    if _load().rovib_dvr3_product(n1, n2, n3, t1.ctypes.data, t2.ctypes.data, t3.ctypes.data, diag.ctypes.data,
+                                  x.ctypes.data, y.ctypes.data, x.shape[1], _threads or budget()):
+        raise MemoryError("Not enough memory for the product.")
     return y

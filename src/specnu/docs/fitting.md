@@ -85,6 +85,7 @@ Python arguments on this page:
 | **Unc.** column of an assignment | `uncertainty` of the assignment |
 | **Blend** column | `blend`: ticked lines at the same observed position form one blend |
 | **Default uncertainty** | `default_uncertainty` |
+| **Fit to** | `differences` |
 | **Method**, **Maximum iterations** | `method`, `max_iterations` |
 | **Outlier threshold** | `outlier_threshold` |
 | **Robust weights**, **Tuning constant** | `robust`, `robust_tuning` |
@@ -92,7 +93,7 @@ Python arguments on this page:
 | **Treat lines at the same position as blends** | `merge_blends` |
 | **Calibrate data** | `calibrate` |
 | **Constraints**, **Priors** | `constraints`, `priors` |
-| **Reject outliers and refit**, **Round constants**, **Test parameters**, **Check derivatives**, **Predicted uncertainties** | `reject_outliers`, `round_and_refit`, `parameter_tests`, `check_derivatives`, `predict_errors` |
+| **Reject outliers and refit**, **Round constants**, **Test parameters**, **Term values**, **Try other starts**, **Check derivatives**, **Predicted uncertainties** | `reject_outliers`, `round_and_refit`, `parameter_tests`, `fit_term_values`, `multi_start`, `check_derivatives`, `predict_errors` |
 
 The results view shows the numbers described below: **Parameters** and **Fit quality** (see
 [Reading the results](#reading-the-results)), **Residuals**, **Correlation matrix** and
@@ -175,6 +176,96 @@ $$
 with $\delta$ starting at 0 and $s$ at 1. The calibration parameters come last in `params`, with
 `state` `"calibration"`. One data set should stay uncalibrated: an offset of every data set is not
 separable from the band origin, and a scale of every data set not from the rotational constants.
+
+## Other kinds of observations
+
+### Combination differences
+
+Two lines that end in the same upper level differ by an energy difference of the lower state, whatever
+the upper level is:
+
+$$
+\nu_a - \nu_b = E''_b - E''_a
+$$
+
+Differences of this kind (for example $\Delta_2F''(J) = R(J-1) - P(J+1)$ of a linear molecule) determine
+the lower-state constants without any model of the upper state, which is what you need when the upper state
+is perturbed. With `differences="ground"` the fit replaces the assigned lines by the combination
+differences of the ground state; `differences="excited"` forms those of the excited state from lines that
+share a lower level. In the app, choose **Fit to** under **Options**. Constants of the other state
+and $T_e$ are then not fitted (a warning names them).
+
+From $n$ lines that share a level, $n-1$ differences are formed, all from the same line 0. They share
+the error of this line, so they are correlated:
+
+$$
+\sigma_i^2 = s_0^2 + s_i^2, \qquad \rho_{ij} = \frac{s_0^2}{\sigma_i\sigma_j}
+$$
+
+where $s_i$ are the uncertainties of the lines; for equal uncertainties $\rho = 1/2$. The fit uses
+these correlations. It is exact: the constants, their errors and $\chi^2$ are the same as those of a fit
+to the lines themselves in which the energy of every shared level is a free parameter, and the choice
+of line 0 does not matter. Blended lines, and lines that share their level with no other one, are left
+out, and a warning counts them.
+
+The example makes an upper state that no expansion in $J(J+1)$ describes:
+
+```python
+def lower(J, B=1.92253, D=6.12e-6):
+    return B * J * (J + 1) - D * (J * (J + 1))**2
+
+def perturbed(J):
+    return 2143.27 + 1.905 * J * (J + 1) + 0.4 * (-1)**J * np.exp(-((J - 9) / 2)**2)
+
+rng = np.random.default_rng(3)
+band = [{"id": f"{'P' if d < 0 else 'R'}{J}", "lower": [J, 1], "upper": [J + d, 1],
+         "observed": perturbed(J + d) - lower(J) + 2e-4 * rng.normal(), "uncertainty": 2e-4}
+        for J in range(21) for d in (-1, 1) if J + d >= 0]
+guess = np.array([0, 0, 1.91, 6e-6, 0, 0, 0])
+kw2 = dict(mode="electronic", te=2143.0, constants={"ground": guess, "excited": guess},
+           assignments=band)
+both = [("ground", "B"), ("ground", "D"), ("excited", "B"), ("excited", "D"), ("te", "te")]
+print("all constants: sigma =", round(fit_lines(model, vary=both, **kw2).sigma))
+result2 = fit_lines(model, vary=both[:2], differences="ground", **kw2)
+print("differences: sigma =", round(result2.sigma, 2))
+for row in result2.statistics["parameters"]:
+    print(row["param"], row["text"])
+# all constants: sigma = 746
+# differences: sigma = 1.12
+# ground B 1.9225298(38)
+# ground D 6.1219(73)e-06
+```
+
+Each row of the residual table is one difference; `lines` has the ids of its two lines.
+`combination_differences(assignments, state)` returns the observations and their correlations, so that they
+can be combined with other observations. `reject_outliers` refuses combination differences, because
+a difference does not tell which of its two lines is wrong; look at the residuals of a fit of
+[term values](#term-values) instead.
+
+### Energies of levels and measured differences
+
+An observation in `assignments` can also be an energy or a directly measured difference:
+
+| Observation | Keys besides `id`, `observed`, `uncertainty` | Calculated value |
+|---|---|---|
+| Line (default) | `lower`, `upper` | $T_e + E'(\text{upper}) - E''(\text{lower})$ |
+| Level | `kind="level"`, `state`, `level` and optionally `reference` | $E(\text{level})$, plus $T_e$ for the excited state, minus $E''(\text{reference})$ |
+| Difference | `kind="difference"`, `state`, `lower`, `upper` | $E(\text{upper}) - E(\text{lower})$ in one state |
+
+The energy of a level counts from the zero of the Hamiltonian of the ground state. Term values in
+the literature usually count from the lowest level instead. The two agree for a closed-shell molecule
+whose $J = 0$ level has the energy 0; otherwise name that level as `reference`. All kinds can be mixed
+in one fit. The uncertainties then decide how much each kind counts, so they must be real ones.
+
+```python
+levels = [{"id": f"E{J}", "kind": "level", "state": "ground", "level": [J, 1],
+           "observed": lower(J) + 1e-3 * rng.normal(), "uncertainty": 1e-3} for J in range(1, 30)]
+microwave = [{"id": "mw", "kind": "difference", "state": "ground", "lower": [0, 1], "upper": [1, 1],
+              "observed": lower(1) - lower(0), "uncertainty": 1e-7}]
+result3 = fit_lines(model, vary=both[:2], **(kw2 | {"assignments": levels + microwave}))
+print(result3.statistics["parameters"][0]["text"])
+# 1.922530001(50)
+```
 
 ## Reading the results
 
@@ -278,6 +369,7 @@ value: test whether the higher-order constant is needed (see [Model selection](#
 | `outlier` | $\lvert t_i\rvert$ above `outlier_threshold` (default 3) |
 | `effective_uncertainty`, `robust_weight` | In a robust fit: the uncertainty after reweighting and the factor applied |
 | `components` | For a blend: each component's id, calculated position and normalised weight |
+| `spread` | For a blend: the distance between its outermost components. Far above the line width, they cannot be one line |
 
 The **leverage** is how strongly a line pulls the fit towards itself:
 
@@ -307,6 +399,58 @@ print(st["parameters"][0]["largest_correlation"])
 
 The line R(24) has the largest Studentised residual. It is the highest line measured, so it has a
 high leverage (0.33, compared with an average of 2/25): it determines $D$ more than any other line.
+
+### Groups of observations
+
+One standard deviation for the whole fit can hide a data set that is worse than it claims.
+`residual_groups(result, by)` divides the observations by `"branch"`, `"subband"` ($K'$ ← $K''$), `"band"`,
+`"data"` (the data set of an assignment), `"kind"`, a quantum number (`"J"` of the upper level, `"J''"` of the
+lower one) or a function of your own. Each group $g$ with $N_g$ observations has its `rms`, `mean` and `max`, and
+
+$$
+\bar\sigma_g = \sqrt{\frac{\sum_{i\in g} \tilde r_i^2}{N_g - \sum_{i\in g} h_{ii}}}
+$$
+
+The denominator counts the degrees of freedom that the fit leaves to the group, so for correct
+uncertainties every $\bar\sigma_g$ is near 1. `ratio` is $\bar\sigma_g/\bar\sigma$, and `bias` is the mean weighted
+residual in units of its standard error: beyond about ±3 the group is shifted as a whole.
+
+```python
+from specnu.fit import residual_groups
+
+for g in residual_groups(result, lambda d: "J < 12" if d["lower"][0] < 12 else "J >= 12"):
+    print(g["group"], g["n"], f"rms {g['rms']:.2e}, sigma {g['sigma']:.2f}, bias {g['bias']:.1f}")
+# J < 12 12 rms 6.05e-05, sigma 0.62, bias 0.6
+# J >= 12 13 rms 9.41e-05, sigma 1.00, bias -0.3
+```
+
+`statistics["groups"]` holds the groups by branch, data set, band and kind wherever there is more than one. The
+app shows them under **Residuals**.
+
+### Constants of parts of the data
+
+`constants_by_group` fits selected constants again to each part of the lines, with all others held at the
+values of the whole fit. A constant that drifts with $J$ or $K$ shows a missing distortion term; a jump shows a
+local perturbation. Here the lines are made with a distortion constant that the fit leaves out:
+
+```python
+from specnu.fit import constants_by_group
+
+kw_B = dict(mode="rotational", te=0.0, constants={"ground": [0, 0, 1.9225, 0, 0, 0, 0],
+                                                  "excited": [0, 0, 1.9225, 0, 0, 0, 0]},
+            vary=[("ground", "B")], assignments=lines)
+parts = constants_by_group(model, by=lambda a: a["lower"][0] // 9, **kw_B)
+for g in parts["groups"]:
+    print(g["group"], g["n_lines"], round(g["params"][0]["value"], 5))
+print("constant?", parts["constancy"][0]["p_value"] > 0.05)
+# 0 9 1.92187
+# 1 9 1.91973
+# 2 7 1.91636
+# constant? False
+```
+
+For an asymmetric top, `by=("excited", "Ka")` gives the effective constants of each sub-band. `constancy` tests
+whether the groups agree. The groups are part of the whole fit, so the test is on the cautious side.
 
 ## Ill-determined fits
 
@@ -389,6 +533,148 @@ uncertainties, so use priors with real `uncertainty` values on the lines. `stati
 shows each prior with the fitted value, the residual and the leverage. A constant whose value comes
 mainly from its prior is named in the warnings.
 
+## Term values
+
+`specnu.termvalues.fit_term_values` takes the energy of every assigned level as a free parameter. Nothing
+but the combination principle, $\nu = T' - T''$, is assumed about these levels, so the result shows
+perturbations directly: compare the energies with those of a model, or fit them later.
+
+| `state` | Free energies | The other level of each line |
+|---|---|---|
+| `"excited"` (default) | Upper levels | From the lower-state constants. Those in `vary` are fitted in the same step |
+| `"ground"` | Lower levels | From the upper-state constants, likewise |
+| `"both"` | All levels | Free as well. Each connected part of the level scheme has one level whose energy is held |
+
+With one state free, the free energies are eliminated exactly. The constants come from the
+[combination differences](#combination-differences), and each energy is the weighted mean over its lines:
+
+$$
+T_u = \frac{\sum_i w_i\,(\nu_i + E''_i)}{\sum_i w_i}, \qquad
+\mathrm{cov}(T_u, T_v) = \frac{\delta_{uv}}{\sum_i w_i} + \mathbf{g}_u^\mathrm{T}\,\mathrm{cov}(\mathbf{p})\,\mathbf{g}_v
+$$
+
+with $\mathbf{g}_u$ the weighted mean of $\partial E''_i/\partial\mathbf{p}$ over the lines of the level. This
+equals a joint least-squares fit of all energies and constants.
+
+With `"both"`, selection rules often divide the levels into parts that no line connects (nuclear-spin species,
+or even and odd $J$ when there are only P and R branches). In each part one energy is arbitrary: the first of
+`references` that belongs to it, otherwise its lowest level of the ground state, keeps its calculated energy.
+At most 6000 levels can be fitted this way.
+
+The upper state of the band above, level by level:
+
+```python
+from specnu import stats
+from specnu.termvalues import fit_term_values
+
+upper_model = np.array([0, 0, 1.905, 0, 0, 0, 0])      # the unperturbed upper state
+terms = fit_term_values(model, te=2143.27, constants={"ground": guess, "excited": upper_model},
+                        assignments=band, vary=both[:2])
+print("sigma =", round(terms.sigma, 2))
+for row in terms.levels:
+    if 6 <= row["qn"][0] <= 12:
+        print(row["label"], stats.format_value_error(row["energy"], row["error"]), row["n_lines"],
+              f"{row['difference']:+.3f}")
+# sigma = 1.12
+# J=6e 2223.32210(22) 2 +0.042
+# J=7e 2249.80276(25) 2 -0.147
+# J=8e 2280.74136(29) 2 +0.311
+# J=9e 2314.31999(33) 2 -0.400
+# J=10e 2353.13172(38) 2 +0.312
+# J=11e 2394.58273(42) 2 -0.147
+# J=12e 2440.49218(47) 2 +0.042
+```
+
+The last column, energy minus calculated, shows the perturbation around $J = 9$. `levels` also has the rms
+of the lines of each level, and `lines` the residual table. An energy from a single line has no check: a
+misassigned line gives a wrong energy with a small error. Blended lines are left out and listed in `skipped`.
+
+`terms.observations()` returns the energies as [level observations](#energies-of-levels-and-measured-differences)
+for `fit_lines`. Their correlations, which come from the lower-state constants and a common scale, are left
+out there; if no constant was fitted, the energies are uncorrelated and a fit to them equals a fit to the
+lines. In the app, **Term values** under the results of a line fit shows the same table for the upper levels
+of the current band, with the ticked lower-state constants fitted.
+
+## Fitting line intensities
+
+`specnu.intensityfit.fit_intensities` determines transition moments, the temperature and other intensity
+parameters from the measured integrated intensities of assigned lines. The calculated intensity of a line is
+
+$$
+S = \frac{8\pi^3}{3hc}\,\nu\,\left|\langle \text{upper}|\mu|\text{lower}\rangle\right|^2\,
+\frac{\exp(-E''/kT) - \exp(-E'/kT)}{Q(T)}\; w\, F
+$$
+
+in cm/molecule, as in the simulation, with the nuclear-spin weight of the lower level in both the
+numerator and $Q$. $w$ is a common scale and $F$ the Herman–Wallis factor, with $m = -J''$ in the P branch and
+$m = J''+1$ in the R branch:
+
+$$
+F_\text{P,R} = (1 + \mathrm{HW1}\,m + \mathrm{HW2}\,m^2)^2, \qquad F_\text{Q} = (1 + \mathrm{HWQ}\,J''(J''+1))^2
+$$
+
+| Parameter in `vary` | Meaning |
+|---|---|
+| `("params", "mu_a")`, `"mu_b"`, `"mu_c"` | Dipole components in D. Start values: `dipole` |
+| `("params", "temperature")` | Rotational temperature in K. Start value: `temperature` |
+| `("band", "weight")` | The scale $w$, for relative intensities or an unknown column density. Start value: `scale` |
+| `("hw", "HW1")`, `"HW2"`, `"HWQ"` | Herman–Wallis coefficients. Start values: `herman_wallis` |
+| `("excited", name)` or `("ground", name)` | A transition moment among the constants of the model, such as `w2` of `linear-polyad` |
+| `("te", "te")` and constants that move the levels | Only together with line positions in `assignments` |
+
+Each intensity has its `uncertainty`; without one, `relative_uncertainty` (5 %) of the observed value is
+used. Lines that were measured as one feature get the same `blend` label and the same observed value, and the
+sum of their calculated intensities is compared with it. Four things to know:
+
+- Intensities are quadratic in the moments. The overall sign is never determined, and the relative sign of
+  two components only if both contribute to one line, which symmetry often forbids. The fit
+  keeps the signs of the start values. A component that starts at exactly 0 has no effect to first order and
+  stays there; start it from a small value.
+- The scale and a common factor of all dipole components are the same thing. Fix one of them.
+- $Q$ needs all populated levels. By default J max is raised until the highest $J$ holds less than
+  $10^{-7}$ of the population at the start temperature; set `jmax` to do as your simulation does.
+- Temperature is determined by lines that start from levels of different energy, not by the number of lines.
+
+The next example simulates a spectrum at 40 K, gives every intensity a random error of 3 %, and finds the
+dipole components and the temperature again:
+
+```python
+from specnu import stats
+from specnu.core.simulate import line_list
+from specnu.intensityfit import fit_intensities
+
+top = get_model("asymmetric-top")
+g = np.array([1.2, 0.25, 0.21] + [0.0] * 12)
+x = np.array([1.17, 0.247, 0.206] + [0.0] * 12)
+lo, up = top.levels(g, 30), top.levels(x, 30)
+spectrum = line_list(top, lo, up, origin=950.0, temperature=40.0, dipole=(0.6, 1.1, 0), units="cm-1",
+                     cutoff=0.05)
+data = [{"id": i, "lower": lo.qn[spectrum.lower[i]], "upper": up.qn[spectrum.upper[i]],
+         "observed": spectrum.intensity[i] * (1 + 0.03 * rng.normal()),
+         "uncertainty": 0.03 * spectrum.intensity[i]} for i in range(0, len(spectrum), 10)]
+fitted = fit_intensities(top, mode="electronic", te=950.0, constants={"ground": g, "excited": x},
+                         dipole=(1.0, 1.0, 0.0), temperature=80.0, intensities=data, jmax=30,
+                         vary=[("params", "mu_a"), ("params", "mu_b"), ("params", "temperature")])
+for p in fitted.params:
+    print(p["name"], stats.format_value_error(p["value"], p["error"]))
+print("sigma =", round(fitted.sigma, 2), "from", len(fitted.intensities), "lines")
+# mu_a 0.6015(13)
+# mu_b 1.1006(17)
+# temperature 40.093(97)
+# sigma = 0.97 from 148 lines
+```
+
+**Jointly with positions.** Give the assigned positions as `assignments`, in the form of `fit_lines`, and add
+constants such as `("excited", "B")` to `vary`. All observations then enter one $\chi^2$, each divided by its own
+uncertainty, so the uncertainties of both kinds must be real ones. `sigma_positions` and
+`sigma_intensities` show whether they are: each should be close to 1. A joint fit matters where the intensities
+carry information about the constants, as in perturbed bands; otherwise it gives the same constants as
+`fit_lines`. Derivatives of the intensities with respect to moments and constants are central differences
+(exact for a quadratic dependence), the others are analytic.
+
+The result has `params`, `covariance`, `correlation`, `chisq`, `sigma`, `warnings` and `message` like a
+`FitResult`, and a residual table for each kind of observation, `intensities` and `positions`.
+
 ## Robust fitting and outliers
 
 A misassigned line, or an unrecognised blend, can pull all constants away. There are two ways to
@@ -468,6 +754,31 @@ message says so; do not use the values then. Check the assignments and start fro
 central finite differences (step $10^{-4}$ relative) and reports the largest relative difference per
 parameter. Values of $10^{-6}$ or less are normal; large values mean that a model's derivatives
 are wrong or that levels swap within the step.
+
+## Fits from many starting points
+
+A least-squares fit finds the minimum next to its starting point. `multi_start` repeats it from random
+points, on several threads, and lists the distinct minima with the number of starts that led to each:
+
+```python
+from specnu.fit import multi_start
+
+found = multi_start(model, starts=16, mode="rotational", te=0.0,
+                    constants={"ground": start, "excited": start}, assignments=lines,
+                    vary=[("ground", "B"), ("ground", "D")], bounds={("ground", "B"): (1.8, 2.1)})
+print([(m["count"], round(m["sigma"], 2)) for m in found["minima"]], found["not_converged"])
+# [(16, 0.83)] 0
+```
+
+`bounds` gives the range of the starting values, not of the results. Constants without bounds start within
+`spread` (default 2 %) of their given value. The first start is the values as given, and the same `seed` gives
+the same starts for any number of threads. Two cases lead to several minima:
+
+- A constant that enters the energies only as a square, such as an off-diagonal spin-rotation or coupling
+  constant. Both signs fit equally well.
+- Starting values that put levels in another order. The lines then follow other levels.
+
+In the app, **Try other starts** under the results of a line fit makes 24 starts.
 
 ## Model selection
 
@@ -584,7 +895,8 @@ take such lists. The unit of a frequency is not changed.
 | SPCAT `.cat`, JPL and CDMS catalogues | `read_cat`, `write_cat`, `cat_log_intensity` | Frequency, uncertainty, $\log_{10}$ intensity (nm² MHz), partition-function degrees of freedom, lower-state energy (cm⁻¹), upper degeneracy, species tag, quantum-number format, six quantum numbers per level |
 | HITRAN 160-character records | `read_hitran`, `write_hitran` | Molecule, isotopologue, wavenumber, intensity at 296 K, Einstein A, air and self broadening, lower-state energy, temperature exponent, pressure shift, quanta, uncertainty and reference codes, flag, statistical weights |
 | ExoMol `.states` / `.trans` | `write_exomol_states`, `write_exomol_trans` (and readers) | States: id, energy, degeneracy, J, uncertainty, labels. Transitions: upper id, lower id, Einstein A, wavenumber |
-| CSV | `read_csv`, `write_csv` | A header row; a mapping of column names to fields |
+| CSV | `read_csv`, `write_csv`, `read_observations`, `write_observations` | A header row; a mapping of column names to fields |
+| SPFIT `.par` / `.var`, SPCAT `.int` | In `specnu.spfit`, see [below](#spfit-and-spcat-files) | Constants, dipole |
 
 In the catalogue formats, integers too wide for their columns use a letter in the first column:
 `A0` is 100, `B5` is 115 and `a0` is −10. The readers and writers handle this. In a `.lin` file,
@@ -606,6 +918,84 @@ print(again[0])
 #
 # {'id': 'lin1', 'upper': [1, 1], 'lower': [0, 1], 'observed': 3.84507, 'uncertainty': 0.0001}
 ```
+
+### Observations as CSV
+
+`write_observations` and `read_observations` store any list of observations of `fit_lines`, of all
+[kinds](#energies-of-levels-and-measured-differences), as CSV with these columns: `id`, `kind`, `state`, `lower`, `upper`,
+`level`, `reference`, `observed`, `uncertainty`, `weight`, `blend`, `blend_weight`, `intensity`,
+`intensity_uncertainty` and `data`. Only `observed` and the quantum numbers are required, and quantum numbers are
+separated by spaces. A file with other headers is read with a mapping of names:
+
+```python
+text = "low,up,freq / cm-1\n0 1,1 1,3.84507\n1 1,2 1,7.69001\n"
+print(linelists.read_observations(text, {"low": "lower", "up": "upper", "freq / cm-1": "observed"})[1])
+print(linelists.write_observations(microwave))
+# {'id': '2', 'lower': [1, 1], 'upper': [2, 1], 'observed': 7.69001}
+# id,kind,state,lower,upper,observed,uncertainty
+# mw,difference,ground,0 1,1 1,3.84503552,1e-07
+# 
+```
+
+## SPFIT and SPCAT files
+
+`specnu.spfit` reads and writes the parameter files of Pickett's programs: `.par` (start values for SPFIT),
+`.var` (its result, for SPCAT) and `.int` (dipole and settings for SPCAT). In the **Export** menu of the app,
+**Constants, SPFIT .par** and **Intensities, SPCAT .int** write these files for the current band;
+`Session.import_par(text)` reads a `.par` or `.var` file.
+
+A parameter of SPFIT is the coefficient of an operator, and its identifier spells the operator. These are converted:
+
+| Identifier | Parameter | Constants in specnu |
+|---|---|---|
+| `10000`, `20000`, `30000` | $A$, $B$, $C$ | `A`, `B`, `C` |
+| `100`, `1000`, `40000` | $(B+C)/2$, $A-(B+C)/2$, $(B-C)/4$ (read only) | `A`, `B`, `C` |
+| `200`, `1100`, `2000` | $-\Delta_J$, $-\Delta_{JK}$, $-\Delta_K$ (or $-D$) | `DJ`, `DJK`, `DK` |
+| `40100`, `41000` | $-\delta_J$, $-\delta_K$ in the A reduction | `dJ`, `dK` |
+| `40100`, `50000` | $d_1$, $d_2$ in the S reduction | `d1`, `d2` |
+| `300`, `1200`, `2100`, `3000` | $\Phi_J$, $\Phi_{JK}$, $\Phi_{KJ}$, $\Phi_K$ (or $H$) | `HJ`, `HJK`, `HKJ`, `HK` |
+| `40200`, `41100`, `42000` | $\phi_J$, $\phi_{JK}$, $\phi_K$ | `hJ`, `hJK`, `hK` |
+| `40200`, `50100`, `60000` | $h_1$, $h_2$, $h_3$ | `h1`, `h2`, `h3` |
+| `110010000`, `110040000` | $\frac{3}{2}\chi_{aa}$, $\frac{1}{4}(\chi_{bb}-\chi_{cc})$ | `chi_aa`, `chi_bb-cc` of `asymmetric-top-quadrupole` |
+| `10010000`, `10020000`, `10030000`, `10610000` | $\varepsilon_{aa}$, $\varepsilon_{bb}$, $\varepsilon_{cc}$, $\varepsilon_{ab}+\varepsilon_{ba}$ | `eaa`, `ebb`, `ecc`, `eab` of `spin-rotation` |
+| `100`, `1000` | $B$, $A-B$ of a symmetric top | `B`, `A` of `symmetric-top` |
+| `100`, `200`, `300`, `10000000` | $B$, $-D$, $H$, $\gamma$ of a linear molecule in a Σ state | `B`, `D`, `H`, `gamma` |
+| `0`, with the digits of the state | Energy of the state | `te` |
+
+The last two digits name the vibronic state: `10011` is $A$ of state 1, and `10099` is $A$ of all states.
+Everything else is refused with a message that names the parameter: higher-order terms, coupling between states,
+more than one spin, and distortion constants in the III$^l$ representation (negative NVIB), which have
+other values than those in I$^r$. Values are in MHz in the files and converted to the unit you ask for.
+
+Three limits of the format itself:
+
+- SPFIT has no band origin for an electronic state beyond the energy of a state, so a band is written as two states.
+- A negative identifier ties a parameter to the one before it. Its value is read, the tie is not; a note says so.
+- The correlations at the end of a `.var` file are kept as plain numbers in `cholesky`. A `.var` file written
+  by specnu has the errors of the constants but no correlations, so SPCAT then overestimates or underestimates
+  the uncertainties of predicted lines. Use [`predict_errors`](#predicted-uncertainties) instead.
+
+```python
+from specnu import spfit
+
+names = [c.name for c in top.constants]
+water_like = np.zeros(15)
+water_like[:6] = 27.88, 14.51, 9.28, 0.0013, -0.0058, 0.0325
+par = spfit.from_constants("asymmetric-top", water_like, units="cm-1", title="example", vary=[("ground", "A")])
+text = spfit.write_par(par)
+print("\n".join(line[:52] for line in text.splitlines()[3:7]))
+back = spfit.to_constants(spfit.read_par(text), units="cm-1")
+print(back.model, back.vary, dict(zip(names, np.round(back.constants[:3], 6).tolist())))
+#         10000   8.358213729039999E+05 1.00000000E+37
+#         20000   4.349988565580000E+05 1.00000000E-37
+#         30000   2.782074010240000E+05 1.00000000E-37
+#           200  -3.897301954000000E+01 1.00000000E-37
+# asymmetric-top ['A'] {'A': 27.88, 'B': 14.51, 'C': 9.28}
+```
+
+Quantum numbers differ in one point: SPFIT rounds half-integers up, while the models of specnu hold
+twice the value. `spfit.from_pickett_qn(model, qn, two_i)` and `to_pickett_qn` convert a level of a
+`.lin` or `.cat` file.
 
 ## The statistics module on its own
 
@@ -636,7 +1026,13 @@ print(stats.format_value_error(fit["values"][1], fit["errors"][1]))
 | `reject_outliers(model, threshold=3, **kw)` | Remove the worst line and refit, until none exceeds the threshold |
 | `round_and_refit(model, **kw)` | Sequential rounding to the fewest digits |
 | `parameter_tests(model, candidates=..., **kw)`, `compare_fits(a, b)` | Model selection |
+| `residual_groups(result, by)`, `constants_by_group(model, by=..., **kw)` | Statistics and constants of parts of the data |
+| `multi_start(model, starts=24, bounds=..., **kw)` | The fit from random starting points; distinct minima |
+| `specnu.spfit` | SPFIT `.par`/`.var` and SPCAT `.int` files |
 | `check_derivatives(model, **kw)` | Analytic against numerical derivatives |
+| `combination_differences(assignments, state)` | Differences between levels of one state, with their correlations |
+| `specnu.termvalues.fit_term_values(model, ...)` | Energies of levels as free parameters |
+| `specnu.intensityfit.fit_intensities(model, ...)` | Dipole components, temperature, Herman–Wallis coefficients from line intensities |
 
 ## References
 

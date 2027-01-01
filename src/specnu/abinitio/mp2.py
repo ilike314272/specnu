@@ -72,9 +72,10 @@ def mp2_energy(scf, frozen_core: bool = False) -> dict:
 
 
 def _ovov(eri, c1, c2, c3, c4):
-    """(ia|jb) with i, a, j, b from the columns of c1..c4."""
-    t = np.tensordot(eri, c4, axes=([3], [0]))
-    t = np.tensordot(t, c3, axes=([2], [0]))                # p q b j
-    t = np.tensordot(t, c2, axes=([1], [0]))                # p b j a
-    t = np.tensordot(c1, t, axes=([0], [0]))                # i b j a
-    return t.transpose(0, 3, 2, 1)                          # i a j b
+    """(ia|jb) with i, a, j, b from the columns of c1..c4. The occupied orbitals go first, because they
+    are few and make the remaining steps smaller."""
+    n, i, j = len(eri), c1.shape[1], c3.shape[1]
+    t = (eri.reshape(n ** 3, n) @ c3).reshape(n, n * n * j)     # p q s j, as (pq|rs) = (pq|sr)
+    t = (c1.T @ t).reshape(i, n, n, j)                          # i q s j
+    t = np.tensordot(t, c4, axes=([2], [0]))                    # i q j b
+    return np.tensordot(t, c2, axes=([1], [0])).transpose(0, 3, 1, 2)

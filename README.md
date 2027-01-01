@@ -28,11 +28,13 @@ Press Ctrl+C in the terminal to stop. Then follow
 - **Simulate** spectra of asymmetric, symmetric and spherical tops and linear molecules, radicals and
   higher spin multiplicities, coupled electronic states, hyperfine structure of up to three nuclei,
   molecules in electric and magnetic fields, Raman spectra and interacting vibrational states:
-  30 models in all. The plot follows as you change a constant.
+  atoms, inversion and internal rotation: 43 models in all. The plot follows as you change a constant.
 - **Calculate from a potential:** diatomic and triatomic molecules solved variationally from a
   potential-energy curve or surface.
 - **Predict constants ab initio** with Hartree–Fock, MP2 or DFT: rotational constants, dipole
   components, distortion constants and harmonic frequencies, also for isotopologues.
+- **Anharmonic constants** from the same calculation: fundamentals and overtones, vibration–rotation and
+  sextic distortion constants, variational levels of polyatomic molecules, Franck–Condon factors.
 - **Compare** with measured spectra in cm⁻¹, MHz, GHz or nm, with one plot tab per data set and
   calibration of each.
 - **Assign** lines with two clicks, automatically, or from an SPFIT `.lin` file.

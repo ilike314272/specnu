@@ -253,7 +253,8 @@ class SphericalTopF2:
                     e, vec = np.zeros(n), np.eye(n)
                 else:
                     e, vec = np.linalg.eigh(H)
-                qn.append(np.column_stack([np.full(n, J), np.full(n, C), np.arange(1, n + 1),
+                qn.append(np.column_stack([np.full(n, J), np.full(n, self._swap(C, v)),
+                                           np.arange(1, n + 1),
                                            np.full(n, v)]))
                 energy.append(e)
                 vectors.append(vec)
@@ -262,9 +263,14 @@ class SphericalTopF2:
         return Levels(qn[:, 0].copy(), qn, np.concatenate(energy), offset, tuple(vectors))
 
     @staticmethod
-    def _blocks(levels):
+    def _swap(C, v):
+        """The species label of a block from its Td species, and back (Oh models differ)."""
+        return C
+
+    def _blocks(self, levels):
+        """(J, Td species, v) of every block."""
         first = levels.qn[levels.offset[:-1]]
-        return first[:, 0], first[:, 1], first[:, 3]
+        return first[:, 0], self._swap(first[:, 1], first[:, 3]), first[:, 3]
 
     def block_pairs(self, lower, upper):
         Jl, Cl, vl = self._blocks(lower)
@@ -297,10 +303,10 @@ class SphericalTopF2:
         """dE/dc = <psi|O_c|psi> (Hellmann-Feynman; H is linear in the constants)."""
         index = np.asarray(index)
         out = np.zeros((len(index), len(self.constants)))
-        blocks = np.searchsorted(levels.offset, index, side="right") - 1
+        blocks, where = np.searchsorted(levels.offset, index, side="right") - 1, self._blocks(levels)
         for b in np.unique(blocks):
             at = np.flatnonzero(blocks == b)
-            J, C, _, v = (int(x) for x in levels.qn[levels.offset[b]])
+            J, C, v = (int(x[b]) for x in where)
             ops = _state(J, v)[C][2]
             vec = levels.vectors[b][:, index[at] - levels.offset[b]]
             for k, op in enumerate(self._ops):
@@ -321,8 +327,7 @@ class SphericalTopF2:
         """R of every level of the F2 state, from <J.l> = (J(J+1) + 2 - R(R+1))/2, rounded;
         R = J-1, J, J+1 are the F+, F0, F- sublevels. -1 for ground-state levels."""
         out = np.full(len(levels), -1)
-        for b in range(len(levels.offset) - 1):
-            J, C, _, v = (int(x) for x in levels.qn[levels.offset[b]])
+        for b, (J, C, v) in enumerate(zip(*(x.tolist() for x in self._blocks(levels)))):
             if v != 1:
                 continue
             vec = levels.vectors[b]
@@ -342,4 +347,24 @@ class SphericalTopGround(SphericalTopF2):
     _vib_index = None
 
 
-__all__ = ["SphericalTopF2", "SphericalTopGround"]
+def s_reduced_constants(B, D=0.0, Dt=0.0, H=0.0, H4t=0.0):
+    """The constants of the model "asymmetric-top-s" that give the same levels as these constants of a
+    spherical top, {name: value}. Its a axis is a C4 (S4) axis of the cube. They follow from
+
+        T4 = [35 Jz^4 - 30 X Jz^2 + 25 Jz^2 + 3 X^2 - 6 X]/20 + (J+^4 + J-^4)/8 .
+
+    T6 has no such counterpart, because {Jz^2, J+^4 + J-^4} is not in the S reduction."""
+    bc = B - 0.3 * Dt
+    return {"A": bc + 1.25 * Dt, "B": bc, "C": bc,
+            "DJ": D - 0.15 * Dt + 0.3 * H4t, "DJK": 1.5 * Dt - 1.25 * H4t, "DK": -1.75 * Dt, "d2": Dt / 8,
+            "HJ": H + 0.15 * H4t, "HJK": -1.5 * H4t, "HKJ": 1.75 * H4t, "h2": H4t / 8}
+
+
+def trigonal_constants(Dt):
+    """First-order contributions of Dt T4 to the constants of a symmetric top whose axis is a C3 axis of
+    the cube, {name: value}. The rest of T4, sqrt 2/6 [Jz, J+^3 + J-^3]_+ up to a phase, couples k with
+    k +- 3 and has no place in "symmetric-top"."""
+    return {"B": 0.2 * Dt, "A": (0.2 - 5 / 6) * Dt, "DJ": 0.1 * Dt, "DJK": -Dt, "DK": 7 / 6 * Dt}
+
+
+__all__ = ["SphericalTopF2", "SphericalTopGround", "s_reduced_constants", "trigonal_constants"]

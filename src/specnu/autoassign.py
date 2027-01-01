@@ -452,6 +452,8 @@ def auto_assign(model, x, y, *, mode, te, constants, params, units, vary=(), giv
         scale = float(np.median(ratios)) if ratios else 1.0
     seen = np.flatnonzero((share > SHARE) & (total * scale > 10 * noise))
     found = sum(1 for v in top[seen] if np.abs(peaks - v).min() <= final)
+    clear = seen[total[seen] * scale > 30 * noise]      # cannot be missed, if the constants are right
+    absent = [float(v) for v in top[clear] if np.abs(peaks - v).min() > max(final, width)]
     density = len(peaks) / (x[-1] - x[0])
     chance = len(seen) * (1 - math.exp(-2 * final * density))
     if not chosen:
@@ -459,6 +461,11 @@ def auto_assign(model, x, y, *, mode, te, constants, params, units, vary=(), giv
     elif len(seen) and found < 0.5 * len(seen):
         notes.append(f"Only {found} of {len(seen)} lines that should be visible have a peak. The "
                      "constants may be wrong, even if the residuals are small.")
+    elif absent:
+        where = ", ".join(f"{v:.3f}" for v in absent[:3]) + (", ..." if len(absent) > 3 else "")
+        notes.append(f"{len(absent)} strong calculated line{'s have' if len(absent) > 1 else ' has'} no peak "
+                     f"(at {where} {units}). The constants may belong to a wrong solution, even if the "
+                     "residuals are small. Look there in the plot, or try a profile fit.")
     elif len(seen) and found < 2 * chance:
         notes.append("The spectrum is so dense that many matches may be chance. Use a smaller "
                      "tolerance.")

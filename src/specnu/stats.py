@@ -182,6 +182,39 @@ def f_test(chisq_small: float, m_small: int, chisq_large: float, m_large: int, n
     return {"f": f, "df1": d1, "df2": d2, "p_value": p}
 
 
+# ---- groups of residuals ----------------------------------------------------------------------
+
+def group_residuals(groups, residuals, weighted, leverage=None, sigma_bar: float = 1.0) -> list[dict]:
+    """Statistics of the residuals of each group, in the order of the groups' names.
+
+    `groups` names the group of every observation; `residuals` are observed minus calculated and `weighted`
+    the same divided by the uncertainties. Each entry has
+
+    - ``group``, ``n``, ``rms``, ``mean``, ``max`` (the largest absolute residual),
+    - ``sigma``: sqrt(sum r~^2 / (n - sum h)) with the leverages h (or n in place of n - sum h without
+      them). The residuals of a group take up sum(h) degrees of freedom, so for a good fit every group has
+      a sigma near that of the whole fit; None if nothing is left,
+    - ``ratio`` = sigma / sigma_bar: well above 1 for data that are worse than their uncertainties say, or
+      that the model does not describe,
+    - ``bias`` = mean(r~) sqrt(n) / sigma_bar: how many standard errors the mean residual is from zero.
+    """
+    r, w = np.asarray(residuals, float), np.asarray(weighted, float)
+    h = None if leverage is None else np.asarray(leverage, float)
+    members = {}
+    for i, g in enumerate(groups):
+        members.setdefault(g, []).append(i)
+    out = []
+    for g in sorted(members, key=lambda g: (isinstance(g, str), g)):
+        at = np.array(members[g])
+        left = len(at) - (0.0 if h is None else float(h[at].sum()))
+        s = math.sqrt(float(w[at] @ w[at]) / left) if left > 1e-6 else None
+        out.append({"group": g, "n": len(at), "rms": float(np.sqrt(np.mean(r[at] ** 2))),
+                    "mean": float(r[at].mean()), "max": float(np.abs(r[at]).max()), "sigma": s,
+                    "ratio": s / sigma_bar if s is not None and sigma_bar > 0 else None,
+                    "bias": float(w[at].mean() * math.sqrt(len(at)) / sigma_bar) if sigma_bar > 0 else None})
+    return out
+
+
 # ---- robust weights ---------------------------------------------------------------------------
 
 def robust_scale(weighted_residuals) -> float:
@@ -284,6 +317,6 @@ def json_safe(x):
 
 
 __all__ = ["ROBUST", "correlation", "error_digits", "f_test", "format_value_error",
-           "information_criteria", "json_safe", "largest_correlations", "linear_fit",
+           "group_residuals", "information_criteria", "json_safe", "largest_correlations", "linear_fit",
            "robust_scale", "robust_weights", "round_to_sensitivity", "rounding_sensitivity",
            "studentised"]

@@ -12,7 +12,9 @@ Formats (field layouts from the published descriptions cited in each function):
   (Pickett et al., JQSRT 60, 883 (1998); Müller et al., J. Mol. Struct. 742, 215 (2005)).
 - HITRAN 160-character records (Rothman et al., JQSRT 96, 139 (2005)).
 - ExoMol ``.states`` and ``.trans`` files (Tennyson et al., J. Mol. Spectrosc. 327, 73 (2016)).
-- CSV with a header row.
+- CSV with a header row, for any records and for the observations of a fit.
+
+The parameter files of SPFIT and SPCAT (``.par``, ``.var``, ``.int``) are in :mod:`specnu.spfit`.
 
 No data files of any catalogue are included with specnu.
 """
@@ -260,7 +262,8 @@ def read_hitran(text: str) -> list[dict]:
     out = []
     for k, line in _lines(text):
         if len(line.rstrip("\r\n")) < 160:
-            raise InputError(f"Line {k} is shorter than a 160-character HITRAN record.", "file")
+            raise InputError(f"Line {k} is shorter than a 160-character HITRAN record. (Parameter files of "
+                             "SPFIT also end in .par; specnu.spfit reads them.)", "file")
         r = {"line": k}
         for name, a, b in _HITRAN:
             s = line[a:b]
@@ -400,6 +403,73 @@ def read_csv(text: str, columns: dict | None = None) -> list[dict]:
     return out
 
 
+#: Columns of a file of observations, in the order in which they are written.
+OBSERVATION_COLUMNS = ("id", "kind", "state", "lower", "upper", "level", "reference", "observed",
+                       "uncertainty", "weight", "blend", "blend_weight", "intensity",
+                       "intensity_uncertainty", "data")
+_LEVELS = ("lower", "upper", "level", "reference")
+
+
+def write_observations(observations) -> str:
+    """CSV text of observations for :func:`specnu.fit.fit_lines`: lines, energies of levels and differences.
+
+    Quantum numbers are separated by spaces. Only columns that some observation uses are written. A
+    measured line intensity may be added as `intensity` with its `intensity_uncertainty`."""
+    rows = []
+    for a in observations:
+        unknown = set(a) - set(OBSERVATION_COLUMNS) - {"active", "lines"}
+        if unknown:
+            raise InputError(f"An observation has no field {sorted(unknown)[0]!r}.", "file")
+        rows.append({k: [int(q) for q in v] if k in _LEVELS and v is not None else v for k, v in a.items()
+                     if k in OBSERVATION_COLUMNS and not (k == "blend" and v is False)})
+    used = [c for c in OBSERVATION_COLUMNS if c in ("id", "observed") or any(r.get(c) is not None for r in rows)]
+    return write_csv(rows, used)
+
+
+def read_observations(text: str, columns: dict | None = None) -> list[dict]:
+    """Observations from CSV text with a header row, as :func:`write_observations` writes them.
+
+    `columns` maps other header names to these fields. Needed are `observed` and the quantum numbers of
+    the kind of observation: `lower` and `upper` for a line (the default kind) or a difference, `level`
+    for a level. Columns with other names are ignored. Missing ids become "1", "2"... by row."""
+    rows = list(csv.reader(io.StringIO(text.lstrip("\ufeff"))))
+    names = [(columns or {}).get(h.strip(), h.strip()) for h in rows[0]] if rows else []
+    if "observed" not in names:
+        raise InputError("The file needs a header row with a column named observed.", "file")
+    out, seen = [], set()
+    for k, cells in enumerate(rows[1:], 2):
+        if not any(c.strip() for c in cells):
+            continue
+        a = {"id": str(len(out) + 1)}
+        for name, cell in zip(names, cells):
+            cell = cell.strip()
+            if not cell or name not in OBSERVATION_COLUMNS:
+                continue
+            if name in _LEVELS:
+                try:
+                    a[name] = [int(q) for q in cell.split()]
+                except ValueError:
+                    raise InputError(f"Row {k}: {cell!r} is not a list of whole quantum numbers.", "file") from None
+            elif name in ("id", "kind", "state", "blend", "data"):
+                a[name] = cell
+            else:
+                a[name] = _float(cell, name.replace("_", " "))
+        if a.get("blend") == "True":
+            a["blend"] = True
+        kind = a.get("kind", "line")
+        needed = {"line": ("lower", "upper"), "difference": ("lower", "upper"), "level": ("level",)}.get(kind)
+        if needed is None:
+            raise InputError(f"Row {k}: unknown kind of observation {kind!r}.", "file")
+        missing = [n for n in ("observed", *needed) if n not in a]
+        if missing:
+            raise InputError(f"Row {k} has no {missing[0]}.", "file")
+        if a["id"] in seen:
+            raise InputError(f"Row {k}: the id {a['id']!r} occurs twice.", "file")
+        seen.add(a["id"])
+        out.append(a)
+    return out
+
+
 def _cell(s: str):
     if not s:
         return None
@@ -416,5 +486,6 @@ def _cell(s: str):
 
 
 __all__ = ["cat_log_intensity", "lin_to_assignments", "read_cat", "read_csv",
-           "read_exomol_states", "read_exomol_trans", "read_hitran", "read_lin", "write_cat",
-           "write_csv", "write_exomol_states", "write_exomol_trans", "write_hitran", "write_lin"]
+           "read_exomol_states", "read_exomol_trans", "read_hitran", "read_lin", "read_observations",
+           "write_cat", "write_csv", "write_exomol_states", "write_exomol_trans", "write_hitran",
+           "write_lin", "write_observations"]
