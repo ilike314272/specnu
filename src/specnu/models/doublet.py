@@ -299,6 +299,7 @@ TORSION = (
 
 
 class SpinRotationC1(_OperatorModel):
+    """Doublet, no symmetry (model "spin-rotation-c1")."""
     name = "spin-rotation-c1"
     title = "Doublet, no symmetry"
     qn_names = ("N", "Ka", "Kc", "2J")
@@ -332,6 +333,7 @@ class SpinRotationC1(_OperatorModel):
 
 
 class CoupledStates(_OperatorModel):
+    """Two coupled doublet states (model "coupled-states")."""
     name = "coupled-states"
     title = "Two coupled doublet states"
     qn_names = ("State", "N", "Ka", "Kc", "2J")

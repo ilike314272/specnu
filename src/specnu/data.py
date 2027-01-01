@@ -18,7 +18,8 @@ from .session import InputError
 
 MAX_POINTS = 20_000_000
 MAX_BYTES = 1 << 30
-X_UNITS = ("native", "nm")
+X_UNITS = ("native", "nm")                  # as stored in a Dataset
+READ_UNITS = X_UNITS + tuple(U.PER_WAVENUMBER)   # as a file can be read
 _CHUNK = 1 << 21                # characters parsed at a time
 _SAMPLE = 1000                  # lines used to recognise the format
 _HEADER = 30                    # header lines that do not count against the file
@@ -99,22 +100,10 @@ def _unpack(text, n):
 # ---- loading -----------------------------------------------------------------------------
 
 
-def load(source, *, name=None, x_unit="native", units="cm-1") -> Dataset:
-    """Read a spectrum from a path, the bytes of a file, or an ``(x, y)`` pair of arrays.
+def read(source, *, name=None):
+    """The numbers of a file before any conversion: ``(x, y, skipped, name)``, x as in the file.
 
-    Text files need two numeric columns separated by whitespace, tabs, commas or semicolons;
-    further columns are ignored. A ``str`` with a line break in it is taken as file content.
-    Decimal commas are understood with tabs or semicolons. If a file can be read in more than
-    one way it is rejected with an explanation instead of guessed at.
-
-    `x_unit` is "native" (already in `units`) or "nm" (vacuum wavelength, converted to
-    `units`; intensities are left as they are). Points are sorted by x, and points with
-    exactly the same x are merged into one with their average y.
-    """
-    if x_unit not in X_UNITS:
-        raise InputError("The x unit must be native or nm.", "x_unit")
-    if units not in U.PER_WAVENUMBER:
-        raise InputError("Units must be cm-1, MHz or GHz.", "units")
+    `source` is as for :func:`load`. Used to show a summary before the data is added."""
     if isinstance(source, (str, Path)) and "\n" not in str(source):
         path = Path(source)
         name = path.name if name is None else name
@@ -132,7 +121,39 @@ def load(source, *, name=None, x_unit="native", units="cm-1") -> Dataset:
             raise InputError("The data file is larger than 1 GB.", "data")
         source = _decode(bytes(source))
     x, y, skipped = _parse(source) if isinstance(source, str) else _pair(source)
+    return x, y, skipped, str("data" if name is None else name)[:200]
 
+
+def load(source, *, name=None, x_unit="native", units="cm-1") -> Dataset:
+    """Read a spectrum from a path, the bytes of a file, or an ``(x, y)`` pair of arrays.
+
+    Text files need two numeric columns separated by whitespace, tabs, commas or semicolons;
+    further columns are ignored. A ``str`` with a line break in it is taken as file content.
+    Decimal commas are understood with tabs or semicolons. If a file can be read in more than
+    one way it is rejected with an explanation instead of guessed at.
+
+    `x_unit` is "native" (already in `units`), "nm" (vacuum wavelength), or one of the units
+    "cm-1", "MHz", "GHz"; x is converted to `units`, intensities are left as they are. Points
+    are sorted by x, and points with exactly the same x are merged into one with their average y.
+    """
+    check_units(x_unit, units)
+    return make(read(source, name=name), x_unit=x_unit, units=units)
+
+
+def check_units(x_unit, units):
+    if x_unit not in READ_UNITS:
+        raise InputError("The x unit must be native, nm, cm-1, MHz or GHz.", "x_unit")
+    if units not in U.PER_WAVENUMBER:
+        raise InputError("Units must be cm-1, MHz or GHz.", "units")
+
+
+def make(raw, *, x_unit="native", units="cm-1") -> Dataset:
+    """A Dataset from the result of :func:`read`, with x converted from `x_unit` to `units`.
+
+    A unit other than nm is recorded as "native" in `Dataset.x_unit`, because x is then in the
+    units of the session, as project files of all versions expect."""
+    check_units(x_unit, units)
+    x, y, skipped, name = raw
     if x_unit == "nm":
         if not (x > 0).all():
             raise InputError(f"Wavelengths must be greater than 0 nm; found {x.min():g}.", "data")
@@ -140,9 +161,35 @@ def load(source, *, name=None, x_unit="native", units="cm-1") -> Dataset:
             x = 1e7 / x * U.PER_WAVENUMBER[units]
         if not np.isfinite(x).all():
             raise InputError("A wavelength is too close to 0 nm.", "data")
+    elif x_unit != "native" and x_unit != units:
+        x = x * (U.PER_WAVENUMBER[units] / U.PER_WAVENUMBER[x_unit])
     x, y = _sort_merge(x, y)
-    return Dataset(uuid.uuid4().hex[:8], str("data" if name is None else name)[:200], x, y,
-                   skipped, x_unit)
+    return Dataset(uuid.uuid4().hex[:8], name, x, y, skipped, "nm" if x_unit == "nm" else "native")
+
+
+def guess_x_unit(lo, hi, units, *, electronic=True, near=None) -> str:
+    """The most likely unit of x values between `lo` and `hi`: one of `units`, "nm" or another
+    frequency unit. `near` is the range of the present simulation, in `units`, if there is one.
+
+    A range that overlaps the simulation is in the units of the session. Otherwise the size of
+    the numbers decides: wavelengths of electronic spectra lie between about 100 and 2500 nm,
+    microwave spectra in MHz above 1000, in GHz below 2000."""
+    def overlaps(a, b):
+        return near is not None and a <= near[1] and b >= near[0]
+    if overlaps(lo, hi):
+        return units
+    if electronic and lo > 0 and overlaps(1e7 / hi * U.PER_WAVENUMBER[units],
+                                          1e7 / lo * U.PER_WAVENUMBER[units]):
+        return "nm"
+    for u in U.PER_WAVENUMBER:
+        f = U.PER_WAVENUMBER[units] / U.PER_WAVENUMBER[u]
+        if u != units and overlaps(lo * f, hi * f):
+            return u
+    if electronic and 100 <= lo and hi <= 2500 and units == "cm-1":
+        return "nm"
+    if not electronic and units != "MHz" and hi > 2000 and lo >= 1000:
+        return "MHz"
+    return units
 
 
 def _pair(source):

@@ -9,6 +9,7 @@ import dataclasses
 import hashlib
 import json
 import math
+import re
 import threading
 import uuid
 from dataclasses import dataclass, field
@@ -51,6 +52,23 @@ MAX_BANDS = 50
 #: species: bands with the same number belong to one molecule and share its partition function
 BAND_NUMBERS = {"weight": (1.0, 0.0, 1e12), "energy": (0.0, -1e30, 1e30), "species": (1, 1, 99)}
 _OF_BAND = ("model", "te", "constants", "vary", "assignments")
+#: Settings of a measured data set that a user can change: name -> (default, minimum, maximum).
+#: shift: added to x, in session units (a calibration); scale and offset: y * scale + offset.
+#: x_scale: the position after the shift is multiplied by this, so x as shown = x_scale (x + shift).
+DATA_NUMBERS = {"shift": (0.0, -1e12, 1e12), "scale": (1.0, -1e12, 1e12),
+                "offset": (0.0, -1e300, 1e300), "x_scale": (1.0, 1e-3, 1e3)}
+MAX_NAME = 100
+#: Options of the fit to the assigned lines; see specnu.fit.fit_lines. Energies in session units.
+FIT_OPTIONS = {"default_uncertainty": None, "scale_errors": True, "robust": "none",
+               "robust_tuning": None, "outlier_threshold": 3.0, "method": "lm",
+               "max_iterations": 100, "merge_blends": False, "calibrate": {},
+               "constraints": [], "priors": []}
+ROBUST = ("none", "huber", "bisquare", "watson")
+CALIBRATE = ("none", "offset", "scale", "both")
+MAX_RULES = 50
+#: Kinds of constants that can be fitted. "parameter" constants (dimensionless or geometric, such as
+#: the shape of a potential) are never scaled when the units change.
+FITTABLE = ("energy", "parameter")
 
 
 def tidy(v: float) -> float:
@@ -154,8 +172,8 @@ class Session:
         self._undo: list[dict] = []
         self._redo: list[dict] = []
         self.revision = 0
-        self.datasets: list = []            # specnu.data.Dataset
         self.last_fit = None
+        self.fit_record = None              # (FitResult, model name) of the latest line fit
         self.notes: list[str] = []          # what to check after importing an old file
         self._merge = None                  # token of the latest undo step, if it can grow
         self._cache: dict = {}              # band id -> (key, Result of the band by itself)
@@ -164,6 +182,11 @@ class Session:
         self._state = self._default(model)
         self._data_units = self._state["units"]     # units of every Dataset.x
         self._loaded_x: dict = {}                   # id -> (x, units) before any conversion
+        # Measured spectra by id, as loaded. The state lists those in use, in "data", with their
+        # names and settings, so that removing one, renaming it or calibrating it can be undone.
+        # The dict is replaced, never changed, so that snapshots stay valid.
+        self._store: dict = {}
+        self._shown: dict = {}                      # id -> (key, Dataset as shown, Dataset loaded)
 
     # ---- state -----------------------------------------------------------------------
 
@@ -178,7 +201,8 @@ class Session:
                 "params": {k: v[0] for k, v in PARAMETERS.items()}, "assignments": [],
                 "band": {"id": "b1", "name": "", "on": True, "share": dict.fromkeys(STATES, "")}
                 | {k: v[0] for k, v in BAND_NUMBERS.items()},
-                "bands": [{"id": "b1"}]}
+                "bands": [{"id": "b1"}], "data": [], "current_data": "",
+                "fit_options": copy.deepcopy(FIT_OPTIONS)}
 
     @property
     def state(self) -> dict:
@@ -208,7 +232,15 @@ class Session:
         self._redo.clear()
         self._state = new
         self._convert_data()
+        self._prune()
         self.revision += 1
+
+    def _prune(self):
+        """Forget measured spectra that no state in the history uses any more."""
+        used = {e["id"] for s in (self._state, *self._undo, *self._redo) for e in s["data"]}
+        if len(used) < len(self._store):
+            self._store = {k: v for k, v in self._store.items() if k in used}
+            self._loaded_x = {k: v for k, v in self._loaded_x.items() if k in used}
 
     def _convert_data(self):
         """Bring measured x into the current units, always from the values first loaded, so
@@ -216,10 +248,10 @@ class Session:
         units = self._state["units"]
         if units == self._data_units:
             return
-        known = {d.id: self._loaded_x.get(d.id, (d.x, self._data_units)) for d in self.datasets}
-        self.datasets = [dataclasses.replace(
+        known = {k: self._loaded_x.get(k, (d.x, self._data_units)) for k, d in self._store.items()}
+        self._store = {k: dataclasses.replace(
             d, x=x if u == units else x * (U.PER_WAVENUMBER[units] / U.PER_WAVENUMBER[u]))
-            for d in self.datasets for x, u in [known[d.id]]]
+            for k, d in self._store.items() for x, u in [known[k]]}
         self._loaded_x, self._data_units = known, units
 
     # ---- bands -----------------------------------------------------------------------
@@ -399,6 +431,90 @@ class Session:
             else:
                 raise InputError("Unknown setting.", f"band.{k}")
 
+    def _set_fit_options(self, new, value):
+        """Check and apply a partial set of fit options (see FIT_OPTIONS)."""
+        if not isinstance(value, dict):
+            raise InputError("Expected an object.", "fit_options")
+        o = new["fit_options"]
+        rows = {b["id"]: b for b in self._records(new)}
+
+        def where(k):
+            return f"fit_options.{k}"
+
+        def key(v, field):
+            """A constant as [state, name, band id]; the band defaults to the current one."""
+            if not isinstance(v, list) or len(v) not in (2, 3) or not all(isinstance(x, str) for x in v):
+                raise InputError("Name a constant as [state, name, band].", field)
+            state, name, bid = (*v, new["band"]["id"])[:3]
+            b = rows.get(bid)
+            if b is None:
+                raise InputError("That band no longer exists.", field)
+            if (state, name) != ("te", "te"):
+                kinds = {c.name: c.kind for c in get_model(b["model"]).constants}
+                if state not in STATES or kinds.get(name) not in FITTABLE:
+                    raise InputError(f"{name} {state} is not a constant that can be fitted.", field)
+            return [state, name, bid]
+
+        def rules(v, field, make):
+            if not isinstance(v, list) or len(v) > MAX_RULES or not all(isinstance(r, dict) for r in v):
+                raise InputError(f"Expected a list of at most {MAX_RULES} entries.", field)
+            return [make(r) for r in v]
+
+        for k, v in value.items():
+            if k == "default_uncertainty":
+                o[k] = None if v is None else _number(v, where(k), 1e-15, 1e15)
+            elif k in ("scale_errors", "merge_blends"):
+                if not isinstance(v, bool):
+                    raise InputError("Expected true or false.", where(k))
+                o[k] = v
+            elif k == "robust":
+                if v not in ROBUST:
+                    raise InputError("Choose none, Huber, bisquare or Watson.", where(k))
+                o[k] = v
+            elif k == "robust_tuning":
+                o[k] = None if v is None else _number(v, where(k), 1e-3, 1e3)
+            elif k == "outlier_threshold":
+                o[k] = _number(v, where(k), 0.5, 1e6)
+            elif k == "method":
+                if v not in ("lm", "gauss-newton"):
+                    raise InputError("The method must be lm or gauss-newton.", where(k))
+                o[k] = v
+            elif k == "max_iterations":
+                v = _number(v, where(k), 1, 10000)
+                if v != int(v):
+                    raise InputError("This must be a whole number.", where(k))
+                o[k] = int(v)
+            elif k == "calibrate":
+                if not isinstance(v, dict) or len(v) > 200:
+                    raise InputError("Expected an object.", where(k))
+                for d, how in v.items():
+                    if not isinstance(d, str) or len(d) > 40 or how not in CALIBRATE:
+                        raise InputError("Calibrate a data set by none, offset, scale or both.", where(k))
+                o[k] = {d: how for d, how in v.items() if how != "none"}
+            elif k == "constraints":
+                def make(r, f=where(k)):
+                    if set(r) - {"param", "source", "factor", "offset"}:
+                        raise InputError("A constraint has param, source, factor and offset.", f)
+                    c = {"param": key(r.get("param"), f), "source": key(r.get("source"), f),
+                         "factor": _number(r.get("factor", 1.0), f),
+                         "offset": _number(r.get("offset", 0.0), f)}
+                    if c["param"] == c["source"]:
+                        raise InputError("A constant cannot depend on itself.", f)
+                    return c
+                o[k] = rules(v, where(k), make)
+                targets = [tuple(c["param"]) for c in o[k]]
+                if len(set(targets)) < len(targets):
+                    raise InputError("A constant has two constraints.", where(k))
+            elif k == "priors":
+                def make(r, f=where(k)):
+                    if set(r) - {"param", "value", "uncertainty"}:
+                        raise InputError("A prior has param, value and uncertainty.", f)
+                    return {"param": key(r.get("param"), f), "value": _number(r.get("value"), f),
+                            "uncertainty": _number(r.get("uncertainty"), f, 1e-300, 1e30)}
+                o[k] = rules(v, where(k), make)
+            else:
+                raise InputError("Unknown setting.", where(k))
+
     def undo(self):
         with self._lock:
             if self._undo:
@@ -448,6 +564,8 @@ class Session:
                     new["mode"] = value
                 elif key == "band":
                     self._set_band(new, value)
+                elif key == "fit_options":
+                    self._set_fit_options(new, value)
                 elif key in ("constants", "vary", "params") and not isinstance(value, dict):
                     raise InputError("Expected an object.", key)
                 elif key == "params":
@@ -484,7 +602,7 @@ class Session:
                             new["vary"]["te"] = bool(vals)
                         elif st in STATES and isinstance(vals, list) and \
                                 all(isinstance(v, str) and v in names
-                                    and names[v].kind == "energy" for v in vals):
+                                    and names[v].kind in FITTABLE for v in vals):
                             new["vary"][st] = [c.name for c in get_model(new["model"]).constants
                                                if c.name in vals]
                         else:
@@ -511,11 +629,22 @@ class Session:
                                        if k in fresh["constants"][st]}
             fresh["vary"][st] = [k for k in old["vary"][st] if k in fresh["constants"][st]]
         fresh["vary"]["te"] = old["vary"]["te"]
-        fresh |= {k: copy.deepcopy(old[k]) for k in ("title", "mode", "te", "params", "band", "bands")}
+        fresh |= {k: copy.deepcopy(old[k]) for k in ("title", "mode", "te", "params", "band", "bands",
+                                                     "data", "current_data", "fit_options")}
         fresh["band"]["share"] = dict.fromkeys(STATES, "")
+        # Constraints and priors on constants that the new model of this band does not have go.
+        now, names = fresh["band"]["id"], {c.name for c in get_model(fresh["model"]).constants}
+
+        def known(key):
+            return key[2] != now or key[0] == "te" or key[1] in names
+        o = fresh["fit_options"]
+        o["constraints"] = [c for c in o["constraints"] if known(c["param"]) and known(c["source"])]
+        o["priors"] = [c for c in o["priors"] if known(c["param"])]
         classes = [getattr(get_model(s["model"]), "spin_classes", ()) for s in (old, fresh)]
         if classes[0] != classes[1]:        # the weights mean something else now
             fresh["params"] |= dict.fromkeys(SPIN, 1.0)
+            defaults = getattr(get_model(fresh["model"]), "default_spin_weights", ())
+            fresh["params"] |= {k: float(w) for k, w in zip(SPIN, defaults)}
         return fresh
 
     @staticmethod
@@ -529,6 +658,26 @@ class Session:
             return tidy(v * f)
         s["params"]["doppler"] = scale(s["params"]["doppler"])
         s["band"]["energy"] = scale(s["band"]["energy"])
+        for e in s["data"]:
+            e["shift"] = scale(e["shift"])
+        o = s["fit_options"]
+        if o["default_uncertainty"] is not None:
+            o["default_uncertainty"] = scale(o["default_uncertainty"])
+        models = {b["id"]: b["model"] for b in s["bands"] if "model" in b} | {s["band"]["id"]: s["model"]}
+
+        def energy(key):
+            """Whether the constant [state, name, band] scales with the units ("parameter" ones do not)."""
+            state, name, bid = key
+            if state == "te" or bid not in models:
+                return True
+            return next((c.kind for c in get_model(models[bid]).constants if c.name == name), "energy") == "energy"
+        for c in o["constraints"]:          # param = factor * source + offset
+            p, q = energy(c["param"]), energy(c["source"])
+            c["factor"] = c["factor"] if p == q else tidy(c["factor"] * f) if p else tidy(c["factor"] / f)
+            c["offset"] = scale(c["offset"]) if p else c["offset"]
+        for c in o["priors"]:
+            if energy(c["param"]):
+                c["value"], c["uncertainty"] = scale(c["value"]), scale(c["uncertainty"])
         for b in (s, *(b for b in s["bands"] if "model" in b)):
             b["te"] = scale(b["te"])
             for st in STATES:
@@ -539,6 +688,8 @@ class Session:
                 b["params"][k] = scale(b["params"][k])
             for a in b["assignments"]:
                 a["observed"] = scale(a["observed"])
+                if a.get("uncertainty") is not None:
+                    a["uncertainty"] = scale(a["uncertainty"])
             if b is not s:
                 b["energy"] = scale(b["energy"])
 
@@ -602,10 +753,19 @@ class Session:
         self._levels = {k: v for k, v in self._levels.items() if k[0] in known}
         return res
 
-    def spectrum(self) -> Spectrum:
-        """The lines of all bands that are switched on, with their weights, widths and saturation."""
+    def spectrum(self, bands=None) -> Spectrum:
+        """The lines of all bands that are switched on, with their weights, widths and saturation.
+        With `bands`, a collection of band ids, only the lines of those bands."""
         with self._lock:
-            return self._mix()[0]
+            r = self._mix()[0]
+        if not bands:
+            return r
+        keep = [k for k, (bid, _) in enumerate(r.results) if bid in bands]
+        if len(keep) == len(r.results):
+            return r
+        mask = np.isin(r.band, keep)
+        return Spectrum(r.freq[mask], r.intensity[mask], r.lorentz[mask] if np.ndim(r.lorentz) else r.lorentz,
+                        r.band[mask], r.index[mask], r.results)
 
     def simulate(self) -> Result:
         """Levels and lines of the current band, from the cache if they are known. Its intensities are
@@ -668,10 +828,11 @@ class Session:
         y = P.synthesize(lo, (hi - lo) / (points - 1), points, r.freq, r.intensity, doppler, r.lorentz)
         return np.linspace(lo, hi, points), y
 
-    def trace(self, lo: float, hi: float, bins: int = 1500):
-        """(min, max) per pixel column. Oversampled so no narrow line falls between pixels."""
+    def trace(self, lo: float, hi: float, bins: int = 1500, bands=None):
+        """(min, max) per pixel column. Oversampled so no narrow line falls between pixels.
+        `bands` limits it to some bands, as in :meth:`spectrum`."""
         with self._lock:
-            g, r = self._state["params"]["doppler"], self.spectrum()
+            g, r = self._state["params"]["doppler"], self.spectrum(bands)
         if not 2 <= bins <= MAX_GRID or not hi > lo:
             raise InputError("The range needs hi > lo and at least 2 columns.")
         if not len(r):
@@ -692,23 +853,166 @@ class Session:
         return bottom, top
 
     # ---- data ------------------------------------------------------------------------
+    # Each loaded spectrum has an entry in the state's "data" list: its id, the name shown on its
+    # tab, the name of the file, the unit its x was read in, and the settings in DATA_NUMBERS,
+    # "fit" (used in fits) and "bands" (ids of the bands it is compared with; empty: all).
+    # Loading is not an undo step, as before: a new entry is added to every state in the history.
+    # Removing, renaming and changing settings are undo steps.
+
+    @property
+    def datasets(self) -> list:
+        """The loaded spectra in the order of their tabs, as plots and fits see them: with their
+        present names, x_scale * (x + shift), and y * scale + offset."""
+        with self._lock:
+            out, made = [], {}
+            for e in self._state["data"]:
+                d = self._store[e["id"]]
+                key = (e["name"], *(e[k] for k in DATA_NUMBERS))
+                got = self._shown.get(e["id"])
+                if got is None or got[0] != key or got[2] is not d:
+                    x = d.x + e["shift"] if e["shift"] else d.x
+                    x = x * e["x_scale"] if e["x_scale"] != 1 else x
+                    y = d.y * e["scale"] + e["offset"] if (e["scale"], e["offset"]) != (1, 0) else d.y
+                    shown = d if x is d.x and y is d.y and e["name"] == d.name else \
+                        dataclasses.replace(d, name=e["name"], x=x, y=y)
+                    got = key, shown, d
+                made[e["id"]] = got
+                out.append(got[1])
+            self._shown = made
+            return out
+
+    def data_list(self) -> list[dict]:
+        """Every loaded spectrum as shown, with its settings: id, name, file, n, x_min, x_max,
+        skipped, x_unit, read_as, shift, scale, offset, fit, bands, current."""
+        with self._lock:
+            now = self.current_data
+            return [{"id": d.id, "name": d.name, "file": e["file"], "n": len(d.x),
+                     "x_min": float(d.x[0]) if len(d.x) else None,
+                     "x_max": float(d.x[-1]) if len(d.x) else None,
+                     "skipped": d.skipped, "x_unit": d.x_unit, "read_as": e["read_as"],
+                     **{k: e[k] for k in (*DATA_NUMBERS, "fit", "bands")}, "current": d.id == now}
+                    for e, d in zip(self._state["data"], self.datasets)]
+
+    @property
+    def current_data(self) -> str | None:
+        """Id of the spectrum shown with the simulation and used by fits by default."""
+        with self._lock:
+            ids = [e["id"] for e in self._state["data"]]
+            now = self._state["current_data"]
+            return now if now in ids else ids[0] if ids else None
+
+    def _entry(self, s, dataset_id):
+        e = next((e for e in s["data"] if e["id"] == dataset_id), None)
+        if e is None:
+            raise InputError("That data set is no longer loaded.", "data")
+        return e
+
+    @staticmethod
+    def _new_entry(d, read_as) -> dict:
+        return {"id": d.id, "name": d.name, "file": d.name, "read_as": read_as,
+                **{k: v[0] for k, v in DATA_NUMBERS.items()}, "fit": True, "bands": []}
 
     def load_data(self, source, *, name: str | None = None, x_unit: str = "native"):
-        """Add a measured spectrum from a path, text/bytes, or an (x, y) pair."""
+        """Add a measured spectrum from a path, text/bytes, or an (x, y) pair, and show it.
+
+        `x_unit` is "native" (the session units), "nm", or "cm-1", "MHz" or "GHz"."""
         from .data import load
         with self._lock:
             d = load(source, name=name, x_unit=x_unit, units=self._state["units"])
-            self.datasets.append(d)
-            self.revision += 1
+            self._add_loaded(d, self._state["units"] if x_unit == "native" else x_unit)
             return d
 
-    def remove_data(self, dataset_id: str):
+    def add_dataset(self, d, read_as: str | None = None):
+        """Add a :class:`specnu.data.Dataset` whose x is in the session units, and show it."""
         with self._lock:
-            keep = [d for d in self.datasets if d.id != dataset_id]
-            if len(keep) == len(self.datasets):
-                raise InputError("That data set is no longer loaded.", "data")
-            self.datasets = keep
-            self.revision += 1
+            self._add_loaded(d, read_as or ("nm" if d.x_unit == "nm" else self._state["units"]))
+            return d
+
+    def _add_loaded(self, d, read_as):
+        e = self._new_entry(d, read_as)
+        self._store = self._store | {d.id: d}
+        self._state = self._state | {"data": [*self._state["data"], e], "current_data": d.id}
+        self._undo = [s | {"data": [*s["data"], e]} for s in self._undo]
+        self._redo = [s | {"data": [*s["data"], e]} for s in self._redo]
+        self._merge = None
+        self.revision += 1
+
+    def remove_data(self, dataset_id: str):
+        """Remove a measured spectrum. Undo brings it back."""
+        with self._lock:
+            new = copy.deepcopy(self._state)
+            self._entry(new, dataset_id)
+            ids = [e["id"] for e in new["data"]]
+            if self.current_data == dataset_id:
+                at = ids.index(dataset_id)
+                new["current_data"] = ids[at + 1] if at + 1 < len(ids) else ids[at - 1] if at else ""
+            new["data"] = [e for e in new["data"] if e["id"] != dataset_id]
+            self._commit(new)
+
+    def select_data(self, dataset_id: str) -> None:
+        """Show this spectrum with the simulation, and use it in fits by default. Not an undo step."""
+        with self._lock:
+            self._entry(self._state, dataset_id)
+            if dataset_id != self._state["current_data"]:
+                self._state = self._state | {"current_data": dataset_id}
+                self._merge = None
+                self.revision += 1
+
+    def edit_data(self, dataset_id: str, settings: dict, *, merge: str | None = None) -> None:
+        """Rename a spectrum or change its settings, e.g. ``{"name": "scan 2", "shift": 0.01}``.
+
+        Keys: name, shift, scale, offset (see DATA_NUMBERS), fit (true or false) and bands (ids
+        of the bands to compare it with; an empty list means all). One undo step; updates with
+        the same `merge` token are one step together."""
+        if not isinstance(settings, dict):
+            raise InputError("Expected an object.", "data")
+        with self._lock:
+            new = copy.deepcopy(self._state)
+            self._entry(new, dataset_id).update(self._data_settings(new, settings))
+            self._commit(new, merge)
+
+    def _data_settings(self, s, settings) -> dict:
+        """Checked settings of a data set."""
+        out = {}
+        for k, v in settings.items():
+            if k == "name":
+                if not isinstance(v, str):
+                    raise InputError("Enter a name.", "data.name")
+                v = " ".join(re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", v).split())
+                if not v:
+                    raise InputError("Enter a name.", "data.name")
+                if len(v) > MAX_NAME:
+                    raise InputError(f"Enter at most {MAX_NAME} characters.", "data.name")
+                out[k] = v
+            elif k in DATA_NUMBERS:
+                v = _number(v, f"data.{k}", *DATA_NUMBERS[k][1:])
+                if k == "scale" and v == 0:
+                    raise InputError("Enter a number other than 0.", "data.scale")
+                out[k] = v
+            elif k == "fit":
+                if not isinstance(v, bool):
+                    raise InputError("Expected true or false.", "data.fit")
+                out[k] = v
+            elif k == "bands":
+                ids = [b["id"] for b in s["bands"]]
+                if not isinstance(v, list) or not all(isinstance(b, str) for b in v):
+                    raise InputError("Expected a list of band ids.", "data.bands")
+                if unknown := [b for b in v if b not in ids]:
+                    raise InputError(f"There is no band {unknown[0]!r}.", "data.bands")
+                out[k] = [b for b in ids if b in v]
+            else:
+                raise InputError("Unknown setting.", f"data.{k}")
+        return out
+
+    def compared_bands(self, dataset_id: str | None = None) -> set | None:
+        """Ids of the bands a spectrum (the current one by default) is compared with, or None for
+        all of them."""
+        with self._lock:
+            dataset_id = dataset_id or self.current_data
+            e = next((e for e in self._state["data"] if e["id"] == dataset_id), None)
+            ids = {b["id"] for b in self._state["bands"]}
+            chosen = set(e["bands"]) & ids if e else set()
+            return chosen if chosen and chosen != ids else None
 
     # ---- assignments and fitting -------------------------------------------------------
 
@@ -728,17 +1032,21 @@ class Session:
                              f"{', '.join(self.model.qn_names)}.", "assignment")
         return out
 
-    def near(self, freq: float, tol: float, limit: int = 20) -> list[dict]:
-        """Simulated lines within `tol` of `freq`, strongest first."""
-        r = self.spectrum()
-        a, b = np.searchsorted(r.freq, [freq - tol, freq + tol])
-        idx = a + np.argsort(-r.intensity[a:b], kind="stable")[:limit]
-        return [self.line(int(i)) for i in idx]
+    def near(self, freq: float, tol: float, limit: int = 20, bands=None) -> list[dict]:
+        """Simulated lines within `tol` of `freq`, strongest first; `bands` as in :meth:`spectrum`."""
+        with self._lock:
+            r = self.spectrum(bands)
+            a, b = np.searchsorted(r.freq, [freq - tol, freq + tol])
+            idx = a + np.argsort(-r.intensity[a:b], kind="stable")[:limit]
+            return [self._line(r, int(i)) for i in idx]
 
     def line(self, i: int) -> dict:
         """Line `i` of :meth:`spectrum`: position, levels, and the band if there are several."""
         with self._lock:
-            q = self.spectrum()
+            return self._line(self.spectrum(), i)
+
+    def _line(self, q, i):
+        with self._lock:
             bid, r = q.results[q.band[i]]
             rows = self._records(self._state)
             k = int(q.index[i])
@@ -749,30 +1057,37 @@ class Session:
             return out | ({"band": bid, "band_name": self.band_title(bid)} if len(rows) > 1 else {})
 
     def assign(self, lower, upper, observed: float, *, snap: float = 0.0,
-               weight: float = 1.0) -> dict:
+               weight: float = 1.0, uncertainty: float | None = None) -> dict:
         """Assign a measured frequency to a transition, replacing any earlier value.
 
-        With `snap` > 0 the frequency moves to the highest data point within that distance.
+        With `snap` > 0 the frequency moves to the highest data point within that distance. The
+        assignment remembers the data set shown (its `data`), for a calibration in the line fit.
         """
         observed = _number(observed, "observed")
         weight = _number(weight, "weight", 1e-12, 1e12)
+        uncertainty = None if uncertainty is None else _number(uncertainty, "uncertainty", 1e-15, 1e15)
         with self._lock:
             lower, upper = self._qn(lower), self._qn(upper)
             r = self.simulate()
             self._index(r.lower, lower), self._index(r.upper, upper)
             if snap > 0:
                 from .data import snap_to_peak
-                observed = snap_to_peak(self.datasets, observed, snap)
+                now = self.current_data
+                observed = snap_to_peak([d for d in self.datasets if d.id == now], observed, snap)
             new = copy.deepcopy(self._state)
             new["assignments"] = [a for a in new["assignments"]
                                   if (a["lower"], a["upper"]) != (lower, upper)]
             a = {"id": uuid.uuid4().hex[:8], "lower": lower, "upper": upper,
-                 "observed": observed, "weight": weight, "active": True}
+                 "observed": observed, "weight": weight, "active": True,
+                 "uncertainty": uncertainty, "blend": False, "data": self.current_data}
             new["assignments"].append(a)
             self._commit(new)
             return dict(a)
 
-    def update_assignment(self, aid: str, *, active=None, weight=None, observed=None):
+    def update_assignment(self, aid: str, *, active=None, weight=None, observed=None,
+                          uncertainty=..., blend=None):
+        """Change one assignment. `uncertainty` None means "use the default"; `blend` True lets it
+        form one observation with the other assignments marked so at the same position."""
         with self._lock:
             new = copy.deepcopy(self._state)
             a = next((a for a in new["assignments"] if a["id"] == aid), None)
@@ -784,6 +1099,13 @@ class Session:
                 a["weight"] = _number(weight, "weight", 1e-12, 1e12)
             if observed is not None:
                 a["observed"] = _number(observed, "observed")
+            if uncertainty is not ...:
+                a["uncertainty"] = None if uncertainty is None else _number(
+                    uncertainty, "uncertainty", 1e-15, 1e15)
+            if blend is not None:
+                if not isinstance(blend, bool):
+                    raise InputError("Expected true or false.", "blend")
+                a["blend"] = blend
             self._commit(new)
 
     def remove_assignments(self, ids):
@@ -834,37 +1156,290 @@ class Session:
                   else "")
         return {"n_active": n, "n_vary": p, "ready": not reason, "reason": reason}
 
-    def fit(self, *, tracking="auto", progress=None, cancel=None):
-        """Least-squares fit to the active assignments. Returns a proposal; nothing changes
-        until :meth:`accept`."""
-        from .fit import fit_lines
+    def _fit_arguments(self, tracking="auto"):
+        """(model, keyword arguments of :func:`specnu.fit.fit_lines`) for the line fit of the
+        present state, with the fit options. Raises InputError if the fit cannot run."""
         with self._lock:
             ready = self.fit_readiness()
             if not ready["ready"]:
                 raise InputError(ready["reason"], "fit")
             s, varied, bands = self.state, self.varied(), self._fitted_bands()
+            loaded = {e["id"] for e in s["data"]}
+        o, now, on = s["fit_options"], s["band"]["id"], {b.id for b in bands}
+
+        def key(k):
+            return tuple(k[:2]) if k[2] == now else tuple(k)
+        # Assignments marked as blends form one observation with the others at the same position.
+        def where(a):
+            return (a.get("data") or "", a["observed"])
+        count = {}
+        for b in bands:
+            for a in b.assignments:
+                if a["active"] and a.get("blend"):
+                    count[where(a)] = count.get(where(a), 0) + 1
+
+        def line(a):
+            out = {k: a[k] for k in ("id", "lower", "upper", "observed", "weight", "active")}
+            if a.get("uncertainty") is not None:
+                out["uncertainty"] = a["uncertainty"]
+            if a.get("data") in loaded:
+                out["data"] = a["data"]
+            if a["active"] and a.get("blend") and count[where(a)] > 1:
+                out["blend"] = f"{where(a)[0]}@{where(a)[1]!r}"
+            return out
+        bands = [dataclasses.replace(b, assignments=[line(a) for a in b.assignments]) for b in bands]
+        used = {a["data"] for b in bands for a in b.assignments if a["active"] and "data" in a}
         b = bands[0]
-        res = fit_lines(b.model, mode=s["mode"], te=b.te, constants=b.constants, vary=varied,
-                        assignments=[a for a in b.assignments if a["active"]], bands=bands,
-                        tracking=tracking, progress=progress, cancel=cancel)
+        kw = {"mode": s["mode"], "te": b.te, "constants": b.constants, "vary": varied,
+              "assignments": [a for a in b.assignments if a["active"]], "bands": bands,
+              "tracking": tracking, "scale_errors": o["scale_errors"],
+              "default_uncertainty": o["default_uncertainty"], "merge_blends": o["merge_blends"],
+              "constraints": [{"param": key(c["param"]), "source": key(c["source"]),
+                               "factor": c["factor"], "offset": c["offset"]}
+                              for c in o["constraints"] if c["param"][2] in on and c["source"][2] in on],
+              "priors": [{"param": key(c["param"]), "value": c["value"], "uncertainty": c["uncertainty"]}
+                         for c in o["priors"] if c["param"][2] in on],
+              "calibrate": {d: how for d, how in o["calibrate"].items() if d in used} or None,
+              "robust": None if o["robust"] == "none" else o["robust"],
+              "robust_tuning": o["robust_tuning"], "outlier_threshold": o["outlier_threshold"],
+              "method": o["method"], "max_iterations": o["max_iterations"]}
+        return b.model, kw, s
+
+    def _proposal(self, res, s):
         with self._lock:
             self.last_fit = (res, self.revision, s)
+            self.fit_record = (res, s["model"], s["band"]["id"])
         return res
+
+    def fit(self, *, tracking="auto", progress=None, cancel=None):
+        """Least-squares fit to the active assignments, with the fit options of the state. Returns
+        a proposal (a :class:`specnu.fit.FitResult`); nothing changes until :meth:`accept`."""
+        from .fit import fit_lines
+        model, kw, s = self._fit_arguments(tracking)
+        return self._proposal(fit_lines(model, progress=progress, cancel=cancel, **kw), s)
+
+    def reject_outliers(self, *, threshold=None, cancel=None):
+        """Fit, switch off the line with the largest |Studentised residual| beyond `threshold`
+        (default: the outlier threshold of the fit options), fit again, and so on. Returns a
+        proposal; its `rejected` lists the ids that :meth:`accept` switches off."""
+        from .fit import reject_outliers
+        model, kw, s = self._fit_arguments()
+        threshold = kw.pop("outlier_threshold") if threshold is None else _number(
+            threshold, "threshold", 0.5, 1e6)
+        res, dropped = reject_outliers(model, threshold=threshold, cancel=cancel, **kw)
+        res.rejected = dropped
+        return self._proposal(res, s)
+
+    def round_constants(self, *, cancel=None) -> dict:
+        """Le Roy's sequential rounding of the fitted constants; see
+        :func:`specnu.fit.round_and_refit`. Nothing changes; :meth:`apply_values` applies them."""
+        from .fit import round_and_refit
+        model, kw, _ = self._fit_arguments()
+        if kw["calibrate"]:
+            raise InputError("Rounding needs a fit without calibration. Set Calibrate to none.",
+                             "calibrate")
+        kw.pop("calibrate")
+        return round_and_refit(model, cancel=cancel, **kw)
+
+    def parameter_tests(self, *, cancel=None) -> dict:
+        """Which fitted constants are significant, and which constants of the current band that
+        are not fitted would help; see :func:`specnu.fit.parameter_tests`."""
+        from .fit import parameter_tests
+        model, kw, s = self._fit_arguments()
+        fitted = {tuple(k[:2]) for k in kw["vary"] if len(k) == 2}
+        fitted |= {tuple(c["param"]) for c in kw["constraints"] if len(c["param"]) == 2}
+        states = ("ground",) if s["mode"] == "rotational" else STATES
+        candidates = [(st, c.name) for st in states for c in model.constants
+                      if c.kind in FITTABLE and (st, c.name) not in fitted]
+        if s["mode"] != "rotational" and ("te", "te") not in fitted:
+            candidates.insert(0, ("te", "te"))
+        return parameter_tests(model, candidates=candidates, cancel=cancel, **kw)
+
+    def check_derivatives(self) -> list[dict]:
+        """The derivatives of the line fit against finite differences; see
+        :func:`specnu.fit.check_derivatives`."""
+        from .fit import check_derivatives
+        model, kw, _ = self._fit_arguments()
+        return check_derivatives(model, **kw)
+
+    def predicted_errors(self):
+        """(lines, sigma): the lines of the current band (a Result's LineList with the levels) and
+        the standard uncertainty of each from the covariance of the latest line fit."""
+        from .fit import predict_errors
+        with self._lock:
+            if self.fit_record is None:
+                raise InputError("Fit the assigned lines first.", "fit")
+            res, model_name, _ = self.fit_record
+            s, r = self.state, self.simulate()
+            if model_name != s["model"]:
+                raise InputError("The model changed since the fit. Fit again.", "fit")
+        if not any(k[2] == s["band"]["id"] for k in res._design["keys"]):
+            raise InputError("The latest fit does not include this band. Fit again.", "fit")
+        model = get_model(s["model"])
+        c = {st: np.array([s["constants"][st][k.name] for k in model.constants], float) for st in STATES}
+        lo, up = r.lower.qn[r.lines.lower].tolist(), r.upper.qn[r.lines.upper].tolist()
+        try:
+            sigma = predict_errors(res, model, constants=c, transitions=list(zip(lo, up)),
+                                   band=s["band"]["id"])
+        except (KeyError, IndexError, ValueError):
+            raise InputError("The latest fit does not include this band. Fit again.", "fit") from None
+        return r, sigma
+
+    # ---- line lists ------------------------------------------------------------------
+
+    def import_lin(self, text: str, *, unit: str | None = None) -> dict:
+        """Add the assignments of an SPFIT .lin file to the current band, as one undo step.
+
+        The positions are in `unit` (default: the session units). Each level's quantum numbers
+        must be the model's, in its order (for example J, Ka, Kc); if the file has more per level,
+        the first ones are used. Lines with the same position become blends. An assignment of the
+        same transition is replaced. Returns ``{"added", "replaced", "unmatched": [{"line",
+        "text"}], "note"}``; nothing is added if no line matches."""
+        from .linelists import read_lin
+        if not isinstance(text, str) or not text.strip():
+            raise InputError("The file is empty.", "file")
+        with self._lock:
+            s, model = self.state, self.model
+            unit = unit or s["units"]
+            if unit not in U.PER_WAVENUMBER:
+                raise InputError("The unit must be cm-1, MHz or GHz.", "unit")
+            f = U.PER_WAVENUMBER[s["units"]] / U.PER_WAVENUMBER[unit]
+            names, n = model.qn_names, len(model.qn_names)
+            note = ""
+            try:
+                records = read_lin(text)
+                k = len(records[0]["upper"]) if records else n
+            except InputError:
+                records, k = None, n
+            if records is None or k == n:
+                records = read_lin(text, n) if records is None else records
+            elif k > n:
+                note = (f"The file has {k} quantum numbers per level; the first {n} were read as "
+                        f"{', '.join(names)}.")
+                for r in records:
+                    r["upper"], r["lower"] = r["upper"][:n], r["lower"][:n]
+            else:
+                raise InputError(f"The file has {k} quantum numbers per level, but this model needs "
+                                 f"{n} ({', '.join(names)}).", "file")
+            r = self.simulate()
+            have_lo = {tuple(q) for q in r.lower.qn.tolist()}
+            have_up = have_lo if r.upper is r.lower else {tuple(q) for q in r.upper.qn.tolist()}
+            fmt, unmatched, made = model.format_qn, [], []
+            for i, rec in enumerate(records):
+                lo, up = list(rec["lower"]), list(rec["upper"])
+                label = f"{fmt(up)} <- {fmt(lo)}"
+                if tuple(lo) not in have_lo or tuple(up) not in have_up:
+                    missing = "lower" if tuple(lo) not in have_lo else "upper"
+                    unmatched.append({"line": rec["line"], "text": f"{label}: no such {missing} level "
+                                      f"at J max {s['params']['jmax']}."})
+                    continue
+                same = any(records[j]["frequency"] == rec["frequency"] for j in (i - 1, i + 1)
+                           if 0 <= j < len(records))
+                u = rec.get("uncertainty")
+                made.append({"id": uuid.uuid4().hex[:8], "lower": lo, "upper": up,
+                             "observed": _number(tidy(rec["frequency"] * f), "observed"),
+                             "weight": 1.0, "active": True,
+                             "uncertainty": _number(tidy(abs(u) * f), "uncertainty", 1e-15, 1e15) if u else None,
+                             "blend": same, "data": None})
+            if not made:
+                raise InputError(f"No line of the file matches a level of this model"
+                                 f"{': ' + unmatched[0]['text'] if unmatched else ''}", "file")
+            new = copy.deepcopy(self._state)
+            pairs = {(tuple(a["lower"]), tuple(a["upper"])) for a in made}
+            kept = [a for a in new["assignments"] if (tuple(a["lower"]), tuple(a["upper"])) not in pairs]
+            replaced = len(new["assignments"]) - len(kept)
+            new["assignments"] = kept + made
+            self._commit(new)
+            return {"added": len(made) - replaced, "replaced": replaced, "unmatched": unmatched,
+                    "note": note}
+
+    def line_records(self) -> list[dict]:
+        """Every line of the spectrum with what catalogue formats need: ``freq`` (session units),
+        ``intensity`` (cm/molecule, as in the spectrum), ``einstein_a`` (s-1), ``elower`` and
+        ``eupper`` (cm-1 above the lowest lower level), ``g_upper`` and ``g_lower`` (nuclear-spin
+        weight times 2J + 1), ``upper`` and ``lower`` (quantum numbers), their labels, ``band``, and
+        ``upper_key`` / ``lower_key``, which are equal for the same level of the same state.
+
+        The Einstein A comes from the band's own intensity (before its weight and saturation):
+        A = S 8 pi c nu^2 Q / (g' exp(-E''/kT) (1 - exp(-nu/kT)))."""
+        with self._lock:
+            s, q = self._state, self.spectrum()
+            rows = {b["id"]: b for b in self._records(s)}
+            raw = {bid: self._compute(s, rows[bid]) for bid, _ in q.results}
+        units, rot = s["units"], s["mode"] == "rotational"
+        per_cm, kt = U.PER_WAVENUMBER[units], U.kt(s["params"]["temperature"], units)
+        parts = []
+        for k, (bid, r) in enumerate(q.results):
+            b, lines = rows[bid], raw[bid].lines
+            m, p = get_model(b["model"]), s["params"] | b["params"]
+            w = spin_weights(m, p)
+            gns = np.ones(len(r.lower)) if w is None else np.asarray(w[m.spin_class(r.lower)], float)
+            e0 = float(r.lower.energy.min())
+            boltz = gns * np.exp(-(r.lower.energy - e0) / kt)
+            Q = float(((2 * r.lower.J + 1) * boltz).sum())
+            lo, up = lines.lower, lines.upper
+            nu = lines.freq
+            g_up = gns[lo] * (2 * r.upper.J[up] + 1)
+            with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+                a = (lines.intensity * 8 * math.pi * U.C_CM * (nu / per_cm) ** 2 * Q
+                     / (g_up * np.exp(-(r.lower.energy[lo] - e0) / kt) * -np.expm1(-nu / kt)))
+            a = np.where(np.isfinite(a) & (nu > 0), a, 0.0)
+            origin = 0.0 if rot else b["te"]
+            parts.append((bid, r, m, lo, up, a, gns, e0, origin))
+        out = []
+        for i, k in zip(q.index.tolist(), q.band.tolist()):
+            bid, r, m, lo, up, a, gns, e0, origin = parts[k]
+            v, u = int(lo[i]), int(up[i])
+            out.append({"freq": float(q.freq[len(out)]), "intensity": float(q.intensity[len(out)]),
+                        "einstein_a": float(a[i]),
+                        "elower": float((r.lower.energy[v] - e0) / per_cm),
+                        "eupper": float((origin + r.upper.energy[u] - e0) / per_cm),
+                        "g_upper": float(gns[v] * (2 * r.upper.J[u] + 1)),
+                        "g_lower": float(gns[v] * (2 * r.lower.J[v] + 1)),
+                        "J_upper": float(r.upper.J[u]), "J_lower": float(r.lower.J[v]),
+                        "upper": r.upper.qn[u].tolist(), "lower": r.lower.qn[v].tolist(),
+                        "upper_label": m.format_qn(r.upper.qn[u]), "lower_label": m.format_qn(r.lower.qn[v]),
+                        "band": bid, "upper_key": (id(r.upper), u), "lower_key": (id(r.lower), v)})
+        return out
 
     # ---- fits to the spectrum itself ---------------------------------------------------
 
     def _measured(self, data, lo, hi):
-        """(x, y) of one data set, the first by default, between lo and hi."""
-        if not self.datasets:
+        """(x, y, bands) of one data set between lo and hi: by default the current one, or the
+        first used in fits. `bands` are the ids of the bands it is compared with, or None."""
+        shown, use = self.datasets, {e["id"]: e["fit"] for e in self._state["data"]}
+        if not shown:
             raise InputError("Import a measured spectrum first.", "data")
-        d = next((d for d in self.datasets if data is None or d.id == data), None)
-        if d is None:
-            raise InputError("That data set is no longer loaded.", "data")
+        if data is None:
+            now = self.current_data
+            d = next((d for d in shown if d.id == now and use[d.id]), None) or \
+                next((d for d in shown if use[d.id]), None)
+            if d is None:
+                raise InputError("No data set is used in fits. Tick Use in fits under Data.", "data")
+        else:
+            d = next((d for d in shown if d.id == data), None)
+            if d is None:
+                raise InputError("That data set is no longer loaded.", "data")
+            if not use[d.id]:
+                raise InputError(f"{d.name} is not used in fits. Tick Use in fits under Data.", "data")
         keep = slice(None if lo is None else int(np.searchsorted(d.x, lo)),
                      None if hi is None else int(np.searchsorted(d.x, hi, "right")))
         if len(d.x[keep]) < 20:
             raise InputError("The chosen range has fewer than 20 measured points.", "range")
-        return d.x[keep], d.y[keep]
+        return d.x[keep], d.y[keep], self.compared_bands(d.id)
+
+    def _compared(self, only, keys=None):
+        """The bands to fit to a spectrum compared with `only`, and the keys of their parameters."""
+        bands = self._fitted_bands()
+        if only:
+            if bands[0].id not in only:
+                raise InputError("The data is not compared with the selected band. Select another "
+                                 "band, or tick this one under Data.", "data")
+            bands = [b for b in bands if b.id in only]
+        if keys is not None:
+            ids = {b.id for b in bands}
+            keys = [k for k in keys if len(k) < 3 or k[2] in ids]
+        return bands, keys
 
     def profile_bounds(self, keys=None) -> dict:
         """Reasonable bounds for a profile fit around the present values: {(state, name): (lo, hi)}.
@@ -893,7 +1468,8 @@ class Session:
             else:
                 v = b["constants"][state][name]
                 kind = next(c.kind for c in get_model(b["model"]).constants if c.name == name)
-                half = 1.0 if kind == "dipole" else 1e-3 * abs(b["constants"][state].get("B", units))
+                half = 1.0 if kind == "dipole" else 0.1 if kind == "parameter" else \
+                    1e-3 * abs(b["constants"][state].get("B", units))
                 half = (0.5 if kind == "dipole" else 0.05) * abs(v) if v else half
             step = 10.0 ** (math.floor(math.log10(half)) - 2)           # outwards to short numbers
             lo = math.floor((v - half) / step + 1e-6) * step
@@ -907,9 +1483,14 @@ class Session:
         :func:`specnu.profilefit.fit_profile`. Returns a proposal for :meth:`accept`."""
         from .profilefit import fit_profile
         with self._lock:
-            x, y = self._measured(data, lo, hi)
-            s, bands = self.state, self._fitted_bands()
+            x, y, only = self._measured(data, lo, hi)
+            s = self.state
             bounds = self.profile_bounds() if bounds is None else dict(bounds)
+            bands, keep = self._compared(only, list(bounds))
+            bounds = {k: bounds[k] for k in keep}
+            if not bounds:
+                raise InputError("Choose at least one parameter of the bands compared with this data.",
+                                 "bounds")
         b = bands[0]
         res = fit_profile(b.model, x, y, bounds, mode=s["mode"], te=b.te, constants=b.constants,
                           params=b.params, units=s["units"], bands=bands, seed=seed, loss=loss,
@@ -924,9 +1505,9 @@ class Session:
         :func:`specnu.autoassign.auto_assign`. Returns a proposal for :meth:`accept`."""
         from .autoassign import auto_assign
         with self._lock:
-            x, y = self._measured(data, lo, hi)
-            s, bands = self.state, self._fitted_bands()
-            vary = self.varied() if vary is None else list(vary)
+            x, y, only = self._measured(data, lo, hi)
+            s = self.state
+            bands, vary = self._compared(only, self.varied() if vary is None else list(vary))
         b = bands[0]
         res = auto_assign(b.model, x, y, mode=s["mode"], te=b.te, constants=b.constants, params=b.params,
                           units=s["units"], vary=vary, given=b.assignments, bands=bands, tolerance=tolerance,
@@ -940,8 +1521,9 @@ class Session:
         """Everything a fit depends on, whichever band is selected."""
         rows = [{k: v for k, v in b.items() if k != "name" and not (
             lines_only and k in ("params", *BAND_NUMBERS))} for b in cls._records(s)]
-        return rows, s["units"], s["mode"], None if lines_only else {
-            k: v for k, v in s["params"].items() if k not in OWN}
+        return rows, s["units"], s["mode"], s["fit_options"], None if lines_only else {
+            k: v for k, v in s["params"].items() if k not in OWN}, None if lines_only else [
+            {k: v for k, v in e.items() if k != "name"} for e in s["data"]]
 
     def fingerprint(self, lines_only: bool = False) -> str:
         """A short text that changes when anything changes that a fit to the spectrum depends on, or
@@ -952,7 +1534,9 @@ class Session:
 
     def accept(self, result=None):
         """Apply the result of a fit or of the automatic assignment (the latest by default) as one
-        undoable edit."""
+        undoable edit: the fitted constants, constants set by constraints, a fitted calibration of
+        a data set (its shift and position scale, and the observed positions of its assignments),
+        new or relabelled assignments, and lines that outlier rejection switched off."""
         with self._lock:
             if self.last_fit is None or (result is not None and result is not self.last_fit[0]):
                 raise InputError("There is no fit result to accept.", "fit")
@@ -962,44 +1546,112 @@ class Session:
             if self._inputs(before, lines_only) != self._inputs(self._state, lines_only):
                 raise InputError("The inputs changed after this fit. Run it again.", "fit")
             new = copy.deepcopy(self._state)
-            now, shown = before["band"]["id"], new["band"]["id"]
-            added = getattr(result, "assignments", [])
+            now = before["band"]["id"]
             fit = getattr(result, "fit", result)            # of an automatic assignment
-            params = result.params
-            relabel = getattr(fit, "relabel", {})
-            ids = [b["id"] for b in new["bands"]]
-            for bid in sorted(ids, key=lambda i: i == shown):   # the present one last: it stays
-                self._show(new, self._records(new), bid)
-                for p in params:
-                    if p.get("band", now) != bid:
-                        continue
-                    value = p["value"]
-                    if p["error"]:      # digits far below the error mean nothing
-                        value = round(value, max(0, 5 - math.floor(math.log10(p["error"]))))
-                    if p["state"] == "te":
-                        new["te"] = value
-                    elif p["state"] in ("params", "band"):
-                        new[p["state"]][p["name"]] = value
-                    else:
-                        new["constants"][p["state"]][p["name"]] = value
-                for a in new["assignments"]:
-                    a |= relabel.get(a["id"] if bid == now else (bid, a["id"]), {})
-                new["assignments"] += [
-                    {k: v for k, v in a.items() if k != "band"} | {"id": uuid.uuid4().hex[:8], "active": True}
-                    for a in added if a.get("band", now) == bid]
-                self._sync(new)
+            params = [p for p in result.params if p["state"] != "calibration"]
+            params += getattr(result, "derived", None) or []
+            self._apply_params(new, params, now, relabel=getattr(fit, "relabel", {}),
+                               added=getattr(result, "assignments", []),
+                               rejected=getattr(result, "rejected", ()))
+            self._calibrate(new, [p for p in result.params if p["state"] == "calibration"])
             self._commit(new)
             self.last_fit = None
+
+    def apply_values(self, values) -> None:
+        """Set constants, e.g. the rounded values of :meth:`round_constants`, as one undo step.
+        Each value is ``{"state", "name", "band", "value"}``; the band defaults to the current one."""
+        if not isinstance(values, list) or not values:
+            raise InputError("Expected a list of values.", "values")
+        with self._lock:
+            new = copy.deepcopy(self._state)
+            now, rows = new["band"]["id"], {b["id"]: b for b in self._records(new)}
+            checked = []
+            for v in values:
+                if not isinstance(v, dict):
+                    raise InputError("Expected a list of values.", "values")
+                bid = v.get("band") or now
+                b = rows.get(bid)
+                if b is None:
+                    raise InputError("That band no longer exists.", "values")
+                state, name = v.get("state"), v.get("name")
+                kinds = {c.name: c.kind for c in get_model(b["model"]).constants}
+                if (state, name) != ("te", "te") and (state not in STATES or kinds.get(name) not in FITTABLE):
+                    raise InputError("Unknown constant.", "values")
+                checked.append({"state": state, "name": name, "band": bid,
+                                "value": _number(v.get("value"), "values"), "error": None})
+            self._apply_params(new, checked, now)
+            self._commit(new)
+
+    def _apply_params(self, new, params, now, *, relabel=None, added=(), rejected=()):
+        """Put fitted values into the state `new`. `now` is the band that the fit called its own:
+        parameters without a "band" belong to it. Errors round the values to sensible digits."""
+        relabel, shown = relabel or {}, new["band"]["id"]
+        off = {i if isinstance(i, str) else tuple(i) for i in rejected}
+        ids = [b["id"] for b in new["bands"]]
+        for bid in sorted(ids, key=lambda i: i == shown):   # the present one last: it stays
+            self._show(new, self._records(new), bid)
+            for p in params:
+                if p.get("band", now) != bid:
+                    continue
+                value = p["value"]
+                if p.get("error"):      # digits far below the error mean nothing
+                    value = round(value, max(0, 5 - math.floor(math.log10(p["error"]))))
+                if p["state"] == "te":
+                    new["te"] = value
+                elif p["state"] in ("params", "band"):
+                    new[p["state"]][p["name"]] = value
+                else:
+                    new["constants"][p["state"]][p["name"]] = value
+            for a in new["assignments"]:
+                mine = a["id"] if bid == now else (bid, a["id"])
+                a |= relabel.get(mine, {})
+                if mine in off:
+                    a["active"] = False
+            new["assignments"] += [
+                {k: v for k, v in a.items() if k != "band"} | {"id": uuid.uuid4().hex[:8], "active": True}
+                for a in added if a.get("band", now) == bid]
+            self._sync(new)
+
+    def _calibrate(self, new, params):
+        """Apply fitted calibrations, corrected = scale * (observed + offset), to the data sets and
+        to the observed positions of their assignments. A data set shows x_scale * (x + shift), so
+        the new x_scale is scale * x_scale and the new shift is shift + offset / x_scale."""
+        found = {}
+        for p in params:
+            value = p["value"]
+            if p.get("error"):
+                value = round(value, max(0, 7 - math.floor(math.log10(p["error"]))))
+            found.setdefault(p["data"], {"offset": 0.0, "scale": 1.0})[p["name"]] = value
+        if not found:
+            return
+        for e in new["data"]:
+            if e["id"] in found:
+                c, xs = found[e["id"]], e["x_scale"]
+                e["x_scale"] = tidy(c["scale"] * xs)
+                e["shift"] = tidy(e["shift"] + c["offset"] / xs)
+                if not DATA_NUMBERS["x_scale"][1] <= e["x_scale"] <= DATA_NUMBERS["x_scale"][2]:
+                    raise InputError("The fitted scale of the data is out of range.", "calibrate")
+        rows = self._records(new)
+        for b in rows:
+            for a in b["assignments"]:
+                c = found.get(a.get("data"))
+                if c:
+                    a["observed"] = tidy(c["scale"] * (a["observed"] + c["offset"]))
+        self._show(new, rows, new["band"]["id"])
 
     # ---- files -----------------------------------------------------------------------
 
     def to_dict(self) -> dict:
         with self._lock:
+            # Format note: "data" and "current_data" were added after specnu 0.1.0 without a new version
+            # number. Older versions ignore them; each data set also carries its present name.
             return {"format": FORMAT, "version": VERSION, **copy.deepcopy(self._state),
-                    "datasets": [d.to_dict() for d in self.datasets]}
+                    "datasets": [dataclasses.replace(self._store[e["id"]], name=e["name"]).to_dict()
+                                 for e in self._state["data"]]}
 
     def restore(self, doc: dict) -> None:
-        """Replace everything with a project document. Undoable except for the data."""
+        """Replace everything with a project document. Undoable, except that the data of the file
+        replaces the data in every step of the history, as if it had always been loaded."""
         if not isinstance(doc, dict) or doc.get("format") != FORMAT:
             raise InputError("This is not a specnu project file.", "file")
         if doc.get("version") != VERSION:
@@ -1027,19 +1679,73 @@ class Session:
                 tmp._state["band"]["share"] = dict.fromkeys(STATES, "")
             self._show(tmp._state, done, now["id"])
             tmp.update({"title": doc["title"], "mode": doc["mode"]})
+            options = doc.get("fit_options") or {}          # added after specnu 0.1.0
+            if not isinstance(options, dict):
+                raise InputError("The file contains invalid fit options.", "file")
+            try:
+                tmp.update({"fit_options": options})
+            except InputError as x:
+                raise InputError(f"The file contains invalid fit options ({x}).", "file") from None
             self._sync(tmp._state)
             data = [Dataset.from_dict(d) for d in doc["datasets"]]
             if len({d.id for d in data}) != len(data):
                 raise InputError("The file contains the same data set twice.", "file")
+            entries = self._read_entries(tmp._state, doc.get("data"), data)
+            current = doc.get("current_data")
+            current = current if current in {e["id"] for e in entries} else ""
         except InputError:
             raise
         except (KeyError, TypeError, ValueError, OverflowError) as e:
             raise InputError(f"The project file is damaged ({e}).", "file") from None
         with self._lock:
-            self._commit(tmp._state)
-            self.datasets, self.last_fit, self.notes = data, None, []
-            self._data_units, self._loaded_x = self._state["units"], {}
+            self._commit(tmp._state | {"data": entries, "current_data": current})
+            units = self._state["units"]
+            for k, d in enumerate(data):            # an id in use for other numbers gets a new one
+                old = self._store.get(d.id)
+                if old is not None and not (np.array_equal(old.x, d.x) and np.array_equal(old.y, d.y)):
+                    data[k] = dataclasses.replace(d, id=uuid.uuid4().hex[:8])
+                    entries[k] = entries[k] | {"id": data[k].id}
+                    current = data[k].id if current == d.id else current
+            ids = {d.id for d in data}
+            self._store = self._store | {d.id: d for d in data}
+            self._loaded_x = {k: v for k, v in self._loaded_x.items() if k not in ids}
+
+            def place(s):
+                f = U.PER_WAVENUMBER[s["units"]] / U.PER_WAVENUMBER[units]
+                return s | {"data": [e | {"shift": tidy(e["shift"] * f)} for e in entries],
+                            "current_data": current}
+            self._state = place(self._state)
+            self._undo, self._redo = [place(s) for s in self._undo], [place(s) for s in self._redo]
+            self._prune()
+            self.last_fit, self.notes, self.fit_record = None, [], None
             self.revision += 1
+
+    def _read_entries(self, s, given, data) -> list[dict]:
+        """Settings of the data sets of a project file, in the order of their tabs. Files from
+        before they existed have none: each data set then gets the defaults."""
+        if given is None:
+            given = []
+        by_id, out = {d.id: d for d in data}, []
+        if not isinstance(given, list):
+            raise InputError("The file contains invalid data settings.", "file")
+        for g in given:
+            if not isinstance(g, dict) or g.get("id") not in by_id or g["id"] in {e["id"] for e in out}:
+                raise InputError("The file contains invalid data settings.", "file")
+            d = by_id[g["id"]]
+            e = self._new_entry(d, "nm" if d.x_unit == "nm" else s["units"])
+            if isinstance(g.get("file"), str) and len(g["file"]) <= 200:
+                e["file"] = g["file"]
+            if g.get("read_as") in (*U.PER_WAVENUMBER, "nm"):
+                e["read_as"] = g["read_as"]
+            try:
+                e |= self._data_settings(s, {k: g[k] for k in ("name", *DATA_NUMBERS, "fit", "bands")
+                                             if k in g})
+            except InputError as x:
+                raise InputError(f"The file contains invalid data settings ({x}).", "file") from None
+            out.append(e)
+        seen = {e["id"] for e in out}
+        return out + [self._new_entry(d, "nm" if d.x_unit == "nm" else s["units"])
+                      for d in data if d.id not in seen]
 
     def _read_band(self, b, params, bid):
         """Fill the state with the band `b` of a project file."""
@@ -1057,11 +1763,16 @@ class Session:
             if any(len(x) != len(self.model.qn_names) for x in q) or a["id"] in ids:
                 raise InputError("The file contains an invalid assignment.", "file")
             ids.add(a["id"])
+            u, data = a.get("uncertainty"), a.get("data")
             self._state["assignments"].append({
                 "id": str(a["id"])[:40], "lower": q[0], "upper": q[1],
                 "observed": _number(a["observed"], "observed"),
                 "weight": _number(a["weight"], "weight", 1e-12, 1e12),
-                "active": bool(a["active"])})
+                "active": bool(a["active"]),
+                # added after specnu 0.1.0; older files have none of these
+                "uncertainty": None if u is None else _number(u, "uncertainty", 1e-15, 1e15),
+                "blend": bool(a.get("blend", False)),
+                "data": str(data)[:40] if isinstance(data, str) else None})
 
     def save(self, path) -> None:
         text = json.dumps(self.to_dict(), allow_nan=False)
@@ -1076,6 +1787,7 @@ class Session:
         s, data = cls(), Path(path).read_bytes()
         if s.open_bytes(data, Path(path).name):
             s._undo.clear()
+            s._prune()
         return s
 
     def open_bytes(self, data: bytes, name: str = "") -> bool:

@@ -111,6 +111,7 @@ def _dipole(J, J2, lower_e, upper_e):
 
 
 class SymmetricTop:
+    """Symmetric top, A or E state (model "symmetric-top")."""
     name = "symmetric-top"
     title = "Symmetric top, A or E state"
     qn_names = ("J", "K", "l", "p")

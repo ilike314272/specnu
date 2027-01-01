@@ -172,6 +172,7 @@ def _dipole(b_lo, b_up):
 
 
 class SpinRotation:
+    """Doublet with spin-rotation (model "spin-rotation")."""
     name = "spin-rotation"
     title = "Doublet with spin-rotation"
     qn_names = ("N", "Ka", "Kc", "2J")

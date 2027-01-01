@@ -7,7 +7,7 @@ import unittest
 import numpy as np
 
 from specnu.core import units as U
-from specnu.data import Dataset, load, snap_to_peak
+from specnu.data import Dataset, guess_x_unit, load, make, read, snap_to_peak
 from specnu.session import InputError
 
 X, Y = [100.5, 101.25, 102.0], [0.5, -2.0, 1e-3]
@@ -129,6 +129,30 @@ class Parsing(unittest.TestCase):
         for bad in (0, -1, 1e-310):
             with self.assertRaises(InputError):
                 load(([500., bad], [1, 2]), x_unit="nm")
+
+    def test_other_frequency_units(self):
+        d = load(([30000.0, 60000.0], [1, 2]), x_unit="MHz", units="cm-1")
+        np.testing.assert_allclose(d.x, [30000 / 29979.2458, 60000 / 29979.2458], rtol=1e-15)
+        self.assertEqual(d.x_unit, "native")                    # as project files expect
+        self.assertEqual(load(([1.0, 2.0], [1, 2]), x_unit="GHz", units="GHz").x.tolist(), [1, 2])
+
+    def test_read_then_make(self):
+        raw = read(b"3 1\n1 2\n2 3\n", name="f.txt")
+        self.assertEqual((raw[0].tolist(), raw[2], raw[3]), ([3, 1, 2], 0, "f.txt"))
+        d = make(raw, x_unit="native", units="cm-1")
+        self.assertEqual((d.x.tolist(), d.y.tolist(), d.name), ([1, 2, 3], [2, 3, 1], "f.txt"))
+        with self.assertRaises(InputError):
+            make(raw, x_unit="eV")
+
+    def test_guess_x_unit(self):
+        near = (22480.0, 22530.0)
+        self.assertEqual(guess_x_unit(22490, 22510, "cm-1", near=near), "cm-1")
+        self.assertEqual(guess_x_unit(444, 445, "cm-1", near=near), "nm")
+        self.assertEqual(guess_x_unit(674200000, 674300000, "cm-1", near=near), "MHz")
+        self.assertEqual(guess_x_unit(300, 900, "cm-1"), "nm")
+        self.assertEqual(guess_x_unit(300, 900, "cm-1", electronic=False), "cm-1")
+        self.assertEqual(guess_x_unit(10000, 20000, "GHz", electronic=False), "MHz")
+        self.assertEqual(guess_x_unit(1000, 3000, "cm-1"), "cm-1")
 
     def test_large(self):
         n = 1_000_000

@@ -18,9 +18,15 @@ class Levels:
     energy: np.ndarray          # (n,) float64
     offset: np.ndarray          # (n_blocks + 1,) int64
     vectors: tuple              # per block, (dim, dim) float64
+    rotation: np.ndarray | None = None  # (n,) rotational J where J holds something else (M-resolved levels)
 
     def __len__(self):
         return len(self.energy)
+
+    @property
+    def rotational_J(self) -> np.ndarray:
+        """The rotational quantum number, for line widths and the J max check."""
+        return self.J if self.rotation is None else self.rotation
 
 
 @dataclass(frozen=True)

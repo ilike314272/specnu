@@ -53,6 +53,7 @@ def _half(J2):
 
 
 class AsymmetricMultiplet(_OperatorModel):
+    """Asymmetric top, any spin (model "asymmetric-multiplet")."""
     name = "asymmetric-multiplet"
     title = "Asymmetric top, any spin"
     qn_names = ("N", "Ka", "Kc", "2J")
@@ -179,6 +180,7 @@ def _linear_dipole(J2, K2, S2, lam1, minus1, lam2, minus2):
 
 
 class LinearMultiplet:
+    """Linear molecule, any spin (model "linear-multiplet")."""
     name = "linear-multiplet"
     title = "Linear molecule, any spin"
     qn_names = ("N", "e/f", "2J")
@@ -292,6 +294,7 @@ class LinearMultiplet:
 # ---- 2-E states of symmetric tops ------------------------------------------------------------
 
 class SymmetricTopE(_OperatorModel):
+    """Symmetric top, doublet E state (model "symmetric-top-e")."""
     name = "symmetric-top-e"
     title = "Symmetric top, doublet E state"
     qn_names = ("N", "K", "Sym", "n", "2J")

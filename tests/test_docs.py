@@ -1,7 +1,14 @@
-"""The documentation website: every page renders, formulas convert, links and pictures resolve."""
+"""The documentation website: every page renders, formulas convert, links and pictures resolve,
+and every Python example runs."""
+import contextlib
+import io
 import json
+import os
 import re
+import shutil
+import tempfile
 import threading
+import time
 import unittest
 import urllib.request
 from pathlib import Path
@@ -13,6 +20,14 @@ from specnu.docs import markdown, tex
 from specnu.docs.server import Server
 
 ROOT = Path(__file__).parents[1]
+#: A Python block of a page whose first line is this is not run by the tests.
+SKIP = "# not run in tests"
+#: Longest time one example may take, in seconds. Mark slower ones with SKIP.
+LIMIT = 60.0
+
+
+def python_blocks(stem):
+    return re.findall(r"```python\n(.*?)```", (docs.HERE / f"{stem}.md").read_text(encoding="utf-8"), re.S)
 
 
 class Tex(unittest.TestCase):
@@ -67,7 +82,28 @@ class Pages(unittest.TestCase):
         for stem in docs.PAGES:
             html = docs.page(stem)
             self.assertNotIn("<merror>", html, stem)
-            self.assertIn("Alder Lake", html, stem)
+
+    def test_the_alder_lake_note_is_in_the_footer_not_the_opening(self):
+        for stem in docs.PAGES:
+            footer = re.search(r"<footer>(.*?)</footer>", docs.page(stem), re.S).group(1)
+            self.assertIn("Alder Lake", footer, stem)
+        for stem in ("benchmarks", "index"):
+            self.assertIn("Alder Lake", (docs.HERE / f"{stem}.md").read_text(encoding="utf-8"), stem)
+        # The home page opens with what specnu is, not with hardware: the note is in Performance.
+        home = (docs.HERE / "index.md").read_text(encoding="utf-8")
+        self.assertNotIn("Alder Lake", home.split("\n## ")[0])
+        self.assertIn("Alder Lake", home.split("\n## Performance")[1])
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertNotIn("Alder Lake", readme.split("\n## ")[0])
+
+    def test_the_menu_has_every_page_once_under_a_heading(self):
+        listed = [s for pages in docs.SECTIONS.values() for s, _ in pages]
+        self.assertEqual(len(listed), len(set(listed)))
+        self.assertEqual(set(listed), {p.stem for p in docs.HERE.glob("*.md")})
+        html = docs.page("guide")
+        for heading in docs.SECTIONS:
+            self.assertIn(f'<span class="group-title">{heading}</span>', html.replace("&amp;", "&"))
+        self.assertIn('href="guide.html" aria-current="page"', html)
 
     def test_links_and_pictures_resolve(self):
         anchors = {stem: {a for _, a, _ in docs._render(stem)[1]} for stem in docs.PAGES}
@@ -111,6 +147,41 @@ class Pages(unittest.TestCase):
         for bad in ("/../pyproject.toml", "/__init__.py", "/pictures/../tex.py", "/nothing.html",
                     "/pictures/x.png", "/models.md"):
             self.assertIsNone(docs.respond(bad), bad)
+
+
+class Examples(unittest.TestCase):
+    def test_every_python_example_runs(self):
+        """The blocks of each page run in order, sharing one namespace, in a temporary folder with
+        a copy of examples/."""
+        from specnu.models import _registry
+        models = dict(_registry)
+        here = os.getcwd()
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.copytree(ROOT / "examples", Path(tmp) / "examples")
+            os.chdir(tmp)
+            try:
+                for stem in docs.PAGES:
+                    scope = {"__name__": f"docs_{stem.replace('-', '_')}"}
+                    for i, code in enumerate(python_blocks(stem)):
+                        if code.startswith(SKIP):
+                            continue
+                        with self.subTest(page=stem, block=i):
+                            start = time.perf_counter()
+                            with contextlib.redirect_stdout(io.StringIO()):
+                                exec(compile(code, f"{stem}.md, block {i + 1}", "exec"), scope)
+                            took = time.perf_counter() - start
+                            self.assertLess(took, LIMIT, f"{stem}.md, block {i + 1} took {took:.0f} s; "
+                                            f"mark it '{SKIP}'")
+            finally:
+                os.chdir(here)
+                _registry.clear()
+                _registry.update(models)
+
+    def test_skipped_examples_say_why(self):
+        for stem in docs.PAGES:
+            for code in python_blocks(stem):
+                if code.startswith(SKIP):
+                    self.assertRegex(code.splitlines()[0], rf"^{SKIP}: \S", stem)
 
 
 class Example(unittest.TestCase):

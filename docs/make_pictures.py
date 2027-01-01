@@ -112,7 +112,8 @@ class Page:
         if selector:
             x, y, w, h = self.js(f"(r => [r.x, r.y, r.width, r.height])"
                                  f"(document.querySelector({selector!r}).getBoundingClientRect())")
-            clip = {"clip": {"x": x, "y": y, "width": w, "height": h, "scale": 1}}
+            clip = {"clip": {"x": x, "y": y, "width": w, "height": h, "scale": 1},
+                    "captureBeyondViewport": True}
         png = self.call("Page.captureScreenshot", format="png", **clip)["data"]
         (OUT / f"{name}.png").write_bytes(base64.b64decode(png))
         print(name)
@@ -308,11 +309,88 @@ def new_models():
         page.shot("14-docs")
 
 
+def ui_pictures():
+    """The plot tabs with the right-click menu, the import dialog, the fit options and results, and
+    the Ab initio dialog."""
+    sys.path.insert(0, str(ROOT / "examples"))
+    from make_examples import EXAMPLES
+    OUT.mkdir(exist_ok=True)
+    truth = EXAMPLES["asymmetric-top.dat"][1]
+    s = specnu.Session()
+    s.load_data(ROOT / "examples" / "asymmetric-top.dat")
+    assign_strongest(s, truth, 25)
+    s.update({"vary": {"excited": ["A", "B", "C"], "te": True}})
+    s._undo.clear()
+    with specnu.launch(s, open_browser=False, block=False) as app, browser(app.url) as page:
+        page.range(22495, 22520)
+        box = page.js("(r => [r.y, r.height])(document.querySelector('#plot canvas')"
+                      ".getBoundingClientRect())")
+        x, y = page.plot_x(22507.0), box[0] + 0.7 * box[1]
+        for kind in ("mouseMoved", "mousePressed", "mouseReleased"):
+            page.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="right", clickCount=1)
+        time.sleep(0.6)
+        page.shot("15-plot-menu")
+        page.call("Input.dispatchKeyEvent", type="keyDown", key="Escape", code="Escape")
+        time.sleep(0.3)
+
+        text = (ROOT / "examples" / "spin-rotation.dat").read_text()
+        page.js(f"""(() => {{ const d = new DataTransfer();
+            d.items.add(new File([{json.dumps(text)}], 'second-scan.dat', {{type: 'text/plain'}}));
+            dispatchEvent(new DragEvent('drop', {{dataTransfer: d, bubbles: true, cancelable: true}})); }})()""")
+        time.sleep(1.5)
+        page.shot("16-import-dialog")
+        page.js("[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent === 'Cancel')"
+                "?.click()")
+        time.sleep(0.4)
+
+        page.press("#tab-fit")
+        page.js("document.getElementById('fit-options').open = true")
+        time.sleep(0.4)
+        page.js("document.getElementById('fit-options').scrollIntoView()")
+        page.shot("17-fit-options")
+        page.js("document.getElementById('fit-options').open = false")
+        page.press("#fit")
+        for _ in range(300):
+            if page.js("!!document.querySelector('#fit-result table')"):
+                break
+            time.sleep(0.2)
+        time.sleep(0.6)
+        page.js("document.querySelectorAll('#fit-result details').forEach(d => d.open = true)")
+        time.sleep(0.6)
+        # The results sit in a panel that scrolls by itself: show that panel alone, full size.
+        page.js("""(() => { const s = document.getElementById('side'), r = document.getElementById('fit-result');
+            Object.assign(s.style, {position: 'fixed', inset: '0', zIndex: 50, overflow: 'auto',
+                                    background: getComputedStyle(document.body).backgroundColor});
+            s.scrollTop = r.getBoundingClientRect().top - s.getBoundingClientRect().top + s.scrollTop - 8;
+            dispatchEvent(new Event('resize')); })()""")
+        time.sleep(0.8)
+        page.shot("18-fit-results")
+
+    s = specnu.Session()
+    with specnu.launch(s, open_browser=False, block=False) as app, browser(app.url, 1440, 1000) as page:
+        page.press("#abinitio-open")
+        time.sleep(0.6)
+        page.press("#ab-example")
+        page.js("document.getElementById('ab-optimize').checked = true;"
+                "document.getElementById('ab-frequencies').checked = true;"
+                "document.getElementById('ab-optimize').dispatchEvent(new Event('change'));")
+        time.sleep(0.5)
+        page.press("#ab-run")
+        for _ in range(900):
+            if page.js("document.getElementById('ab-progress').hidden"):
+                break
+            time.sleep(0.2)
+        time.sleep(0.8)
+        page.shot("19-abinitio", "#abinitio")
+
+
 GUTTER, RIGHT = 58, 12           # margins in web/plot.js
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["new"]:
         new_models()
+    elif sys.argv[1:] == ["ui"]:
+        ui_pictures()
     else:
         main()
         new_models()

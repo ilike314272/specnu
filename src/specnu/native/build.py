@@ -8,10 +8,12 @@ from __future__ import annotations
 import os
 import pathlib
 import platform
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
+from typing import Callable
 
 HERE = pathlib.Path(__file__).resolve().parent
 DLL = HERE / "specnu_native.dll"
@@ -23,7 +25,7 @@ CL = ["cl", "/nologo", "/c", "/O2", "/MT", "/W4", "/WX", "/std:c++17", "/EHs-c-"
 
 
 class BuildError(Exception):
-    pass
+    """The DLL could not be built; the message says why."""
 
 
 def find_vcvars() -> pathlib.Path:
@@ -52,26 +54,54 @@ def tool_env(bat: pathlib.Path) -> dict[str, str]:
     return env
 
 
+def tool_runner(env: dict[str, str], cwd) -> Callable[..., None]:
+    """A function run(tool, *arguments) that runs a Visual Studio tool (cl, ml64, link) in `cwd`
+    with the environment `env` from :func:`tool_env`, and raises BuildError if it fails."""
+    path = next(v for k, v in env.items() if k.upper() == "PATH")
+
+    def run(*cmd):
+        exe = shutil.which(cmd[0], path=path)
+        if exe is None:
+            raise BuildError(f"{cmd[0]} was not found in the Visual Studio environment.")
+        r = subprocess.run([exe, *map(str, cmd[1:])], cwd=cwd, env=env, capture_output=True,
+                           encoding="mbcs", errors="replace")
+        if r.returncode:
+            raise BuildError(f"{cmd[0]} failed ({r.returncode}):\n{r.stdout}{r.stderr}")
+    return run
+
+
+def install(built: pathlib.Path, target: pathlib.Path) -> None:
+    """Copy the freshly linked DLL `built` to `target`. A DLL that a running process has loaded
+    cannot be overwritten but can be renamed, so the old one is moved aside to
+    ``<name>.<time>.old`` (removed by a later build once nothing uses it)."""
+    part = target.with_suffix(".tmp")
+    try:
+        part.write_bytes(built.read_bytes())
+        for old in target.parent.glob(target.stem + ".*.old"):
+            try:
+                old.unlink()
+            except PermissionError:     # still in use
+                pass
+        if target.exists():
+            target.rename(target.with_name(f"{target.stem}.{time.time_ns()}.old"))
+        os.replace(part, target)
+    except PermissionError as e:
+        part.unlink(missing_ok=True)
+        raise BuildError(f"Compiled, but {target} cannot be replaced ({e.strerror}). It is "
+                         "probably in use. Close other specnu and Python processes and build "
+                         "again.") from e
+
+
 def build(target: pathlib.Path = DLL) -> pathlib.Path:
+    """Compile and link the kernels into `target` and return its path."""
     if sys.platform != "win32" or platform.machine().upper() != "AMD64":
         raise BuildError("The native kernels are for Windows on x64 only. "
                          "specnu uses numpy instead.")
     bat = find_vcvars()
     print(f"Using {bat}")
     env = tool_env(bat)
-    path = next(v for k, v in env.items() if k.upper() == "PATH")
-
     with tempfile.TemporaryDirectory(prefix="specnu-native-") as tmp:
-        def run(*cmd):
-            from shutil import which
-            exe = which(cmd[0], path=path)
-            if exe is None:
-                raise BuildError(f"{cmd[0]} was not found in the Visual Studio environment.")
-            r = subprocess.run([exe, *map(str, cmd[1:])], cwd=tmp, env=env, capture_output=True,
-                               encoding="mbcs", errors="replace")
-            if r.returncode:
-                raise BuildError(f"{cmd[0]} failed ({r.returncode}):\n{r.stdout}{r.stderr}")
-
+        run = tool_runner(env, tmp)
         run("ml64", "/nologo", "/c", "/Fokernels_asm.obj", HERE / "kernels.asm")
         run(*CL, "/arch:AVX2", "/Fokernels.obj", HERE / "kernels.cpp")
         for name in ("lines", "blocks", "transport", "batch"):
@@ -81,26 +111,12 @@ def build(target: pathlib.Path = DLL) -> pathlib.Path:
         run("link", "/nologo", "/DLL", "/Brepro", "/INCREMENTAL:NO", "/OPT:REF", "/OPT:ICF",
             f"/OUT:{out}", "kernels.obj", "lines.obj", "blocks.obj", "transport.obj", "batch.obj",
             "runtime.obj", "kernels_asm.obj", "advapi32.lib")
-        part = target.with_suffix(".tmp")
-        try:
-            part.write_bytes(out.read_bytes())
-            for old in target.parent.glob(target.stem + ".*.old"):
-                try:
-                    old.unlink()
-                except PermissionError:     # still in use
-                    pass
-            if target.exists():             # a loaded DLL can be renamed, but not replaced
-                target.rename(target.with_name(f"{target.stem}.{time.time_ns()}.old"))
-            os.replace(part, target)
-        except PermissionError as e:
-            part.unlink(missing_ok=True)
-            raise BuildError(f"Compiled, but {target} cannot be replaced ({e.strerror}). It is "
-                             "probably in use. Close other specnu and Python processes and build "
-                             "again.") from e
+        install(out, target)
     return target
 
 
 def main() -> int:
+    """Build, then check that the new DLL loads; 0 on success."""
     try:
         target = build()
     except BuildError as e:

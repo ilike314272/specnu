@@ -210,6 +210,106 @@ class SessionTests(unittest.TestCase):
                 t.restore(broken)
             self.assertEqual(t.state, s.state)
 
+    def test_data_settings_rename_and_undo(self):
+        s = Session()
+        x = np.linspace(22490, 22510, 201)
+        a = s.load_data((x, np.ones(201)), name="a.dat")
+        self.assertEqual(s.current_data, a.id)
+        s.update({"te": 22501.0})
+        b = s.load_data((x, np.ones(201)), name="b.dat")
+        self.assertEqual(s.current_data, b.id)
+        s.select_data(a.id)
+        s.edit_data(a.id, {"name": "scan", "shift": 0.5, "scale": 2.0, "offset": 1.0, "fit": False})
+        d = s.datasets[0]
+        self.assertEqual(d.name, "scan")
+        np.testing.assert_array_equal(d.x, x + 0.5)
+        np.testing.assert_array_equal(d.y, np.full(201, 3.0))
+        np.testing.assert_array_equal(a.x, x)                   # the loaded object is not changed
+        s.undo()
+        self.assertEqual(s.datasets[0].name, "a.dat")
+        s.undo()                                                # loading is not an undo step
+        self.assertEqual((s.state["te"], len(s.datasets)), (22500.0, 2))
+        s.redo(), s.redo()
+        self.assertEqual(s.data_list()[0]["name"], "scan")
+        s.update({"units": "MHz"})
+        self.assertAlmostEqual(s.data_list()[0]["shift"], 0.5 * 29979.2458, places=6)
+        s.remove_data(a.id)
+        self.assertEqual([d.id for d in s.datasets], [b.id])
+        self.assertEqual(s.current_data, b.id)
+        s.undo()
+        self.assertEqual([d.id for d in s.datasets], [a.id, b.id])
+        for bad, field in [({"name": " "}, "data.name"), ({"name": "x" * 101}, "data.name"),
+                           ({"scale": 0}, "data.scale"), ({"bands": ["nope"]}, "data.bands"),
+                           ({"fit": "no"}, "data.fit"), ({"other": 1}, "data.other")]:
+            with self.subTest(bad=bad), self.assertRaises(InputError) as e:
+                s.edit_data(a.id, bad)
+            self.assertEqual(e.exception.field, field)
+        with self.assertRaises(InputError):
+            s.select_data("nope")
+
+    def test_data_settings_in_project_files(self):
+        s = Session()
+        x = np.linspace(22490, 22510, 201)
+        a = s.load_data((x, np.linspace(0, 1, 201)), name="a.dat")
+        s.load_data((x, np.ones(201)), name="b.dat")
+        s.add_band("hot")
+        s.edit_data(a.id, {"name": "scan 1", "shift": 0.25, "bands": ["b2"]})
+        s.select_data(a.id)
+        doc = json.loads(json.dumps(s.to_dict()))
+        self.assertEqual(doc["datasets"][0]["name"], "scan 1")   # older versions see the name
+        t = Session()
+        t.restore(doc)
+        self.assertEqual(t.data_list(), s.data_list())
+        self.assertEqual(t.compared_bands(), {"b2"})
+        np.testing.assert_array_equal(t.datasets[0].x, x + 0.25)
+        # a file from before the settings existed
+        old = {k: v for k, v in doc.items() if k not in ("data", "current_data")}
+        u = Session()
+        u.restore(old)
+        first = u.data_list()[0]
+        self.assertEqual((first["name"], first["file"], first["shift"], first["fit"], first["current"]),
+                         ("scan 1", "scan 1", 0.0, True, True))
+        for broken in (doc | {"data": 5}, doc | {"data": [{"id": "ffffffff"}]},
+                       doc | {"data": [doc["data"][0] | {"scale": 0}]}):
+            with self.subTest(broken=str(broken.get("data"))[:40]), self.assertRaises(InputError):
+                Session().restore(broken)
+
+    def test_fits_use_the_current_data_and_its_bands(self):
+        s = Session()
+        x = np.linspace(22490, 22510, 201)
+        a = s.load_data((x, np.ones(201)), name="a")
+        b = s.load_data((x + 100, np.ones(201)), name="b")
+        self.assertEqual(s._measured(None, None, None)[0][0], x[0] + 100)
+        s.select_data(a.id)
+        self.assertEqual(s._measured(None, None, None)[0][0], x[0])
+        s.edit_data(a.id, {"fit": False})
+        self.assertEqual(s._measured(None, None, None)[0][0], x[0] + 100)   # the next one used in fits
+        with self.assertRaises(InputError):
+            s._measured(a.id, None, None)
+        s.edit_data(b.id, {"fit": False})
+        with self.assertRaises(InputError):
+            s._measured(None, None, None)
+        s.add_band("second")
+        s.select_band("b1")
+        s.edit_data(a.id, {"fit": True, "bands": ["b2"]})
+        with self.assertRaises(InputError):
+            s._compared(s.compared_bands(a.id))
+        full, only = s.spectrum(), s.spectrum({"b2"})
+        self.assertEqual(len(only), int((full.band == 1).sum()))
+        near = s.near(float(only.freq[0]), 1e-9, bands={"b2"})
+        self.assertEqual(near[0]["band"], "b2")
+
+    def test_snap_uses_the_data_shown(self):
+        s = Session()
+        line = s.line(int(np.argmax(s.spectrum().intensity)))
+        f = line["freq"]
+        x = np.linspace(f - 1, f + 1, 2001)
+        s.load_data((x, np.exp(-((x - f - 0.1) / 0.01) ** 2)), name="peak")
+        s.load_data((x, np.exp(-((x - f + 0.1) / 0.01) ** 2) * 5), name="other")
+        s.select_data(s.datasets[0].id)
+        a = s.assign(line["lower"], line["upper"], f, snap=0.2)
+        self.assertAlmostEqual(a["observed"], f + 0.1, places=3)
+
     def test_threads(self):
         s, errors = Session(), []
 

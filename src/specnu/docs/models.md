@@ -1,34 +1,120 @@
-# Models
+# Models overview
 
-A model turns constants into energy levels and line strengths. Pick it in the **Model** menu of the
-app, or by its name in Python, for example `Session(model="symmetric-top")`.
+A *model* turns the constants of a molecule into energy levels and line strengths. Choose it in the
+**Model** menu of the app, or by its id in Python, for example `Session("symmetric-top")`. specnu
+has 30 models. This page lists them all, explains the conventions they share, and gives the
+Hamiltonians of the classic effective-Hamiltonian models. The other families have their own pages.
 
-| Model | Name in Python | For |
+## Which model for my molecule?
+
+| Molecule | Start with |
+|---|---|
+| Closed-shell asymmetric top (H₂O, SO₂, most organic molecules) | `asymmetric-top`; near the symmetric limit `asymmetric-top-s` |
+| Closed-shell symmetric top (CH₃F, NH₃ without inversion) | `symmetric-top` |
+| Tetrahedral spherical top (CH₄, SiH₄, CF₄) | `spherical-top` or `spherical-top-f2` |
+| Closed-shell linear molecule (CO, OCS, HCN, C₃) | `linear-singlet` |
+| Radical with one unpaired electron | `spin-rotation`, or `spin-rotation-c1` without a plane of symmetry |
+| Linear radical (OH, NO, CN) | `linear-doublet` |
+| Triplets and higher spins (O₂, triplet carbenes) | `linear-multiplet`, `asymmetric-multiplet` |
+| Methoxy and other ²E symmetric tops | `symmetric-top-e` |
+| Two close electronic states (alkoxy radicals) | `coupled-states` |
+| Resolved nuclear quadrupole hyperfine structure | `asymmetric-top-quadrupole` (one nucleus), `asymmetric-top-hyperfine` or `linear-hyperfine` (up to three) |
+| Molecules in an electric or magnetic field | `asymmetric-top-field`, `linear-field`, `linear-doublet-field` |
+| Raman or two-photon spectra | `linear-raman`, `symmetric-top-raman`, `asymmetric-top-raman` |
+| Bands perturbed by Fermi or Coriolis resonance | `linear-polyad`, `symmetric-top-polyad` |
+| A diatomic or triatomic molecule from its potential | `diatomic-morse` and the other `diatomic-…` models, `triatomic-pes` |
+
+## All models
+
+Most models are *effective Hamiltonians*: they describe the levels of one vibronic state with
+rotational, distortion and coupling constants. The last family instead solves the Schrödinger
+equation on a potential-energy curve or surface.
+
+**Closed-shell molecules**
+
+| Id | Name in the menu | Use |
 |---|---|---|
-| [Asymmetric top](#asymmetric-top) | `asymmetric-top` | Closed-shell molecules, Watson A reduction |
-| [Asymmetric top, S reduction](#asymmetric-top-s-reduction) | `asymmetric-top-s` | Closed-shell molecules near the symmetric limit |
-| [Asymmetric top, quadrupole hyperfine](#asymmetric-top-quadrupole-hyperfine) | `asymmetric-top-quadrupole` | Molecules with one nucleus such as ¹⁴N or ³⁵Cl |
-| [Symmetric top, A or E state](#symmetric-top-a-or-e-state) | `symmetric-top` | Parallel and perpendicular bands of closed-shell symmetric tops |
-| [Doublet with spin-rotation](#doublet-with-spin-rotation) | `spin-rotation` | Radicals with a plane of symmetry |
-| [Doublet, no symmetry](#doublet-no-symmetry) | `spin-rotation-c1` | Radicals without symmetry |
-| [Two coupled doublet states](#two-coupled-doublet-states) | `coupled-states` | Alkoxy radicals and other close pairs of states |
-| [Linear molecule, singlet states](#linear-molecule-singlet-states) | `linear-singlet` | CO, CO₂, C₃ and bending levels |
-| [Linear molecule, doublet states](#linear-molecule-doublet-states) | `linear-doublet` | OH, NO |
-| [Asymmetric top, any spin](#asymmetric-top-any-spin) | `asymmetric-multiplet` | Triplets and higher spins |
-| [Linear molecule, any spin](#linear-molecule-any-spin) | `linear-multiplet` | O₂ and higher spins |
-| [Symmetric top, doublet E state](#symmetric-top-doublet-e-state) | `symmetric-top-e` | Methoxy CH₃O |
+| `asymmetric-top` | [Asymmetric top](#asymmetric-top) | Watson A reduction, quartic and sextic distortion |
+| `asymmetric-top-s` | [Asymmetric top, S reduction](#asymmetric-top-s-reduction) | Watson S reduction, for near-symmetric tops |
+| `symmetric-top` | [Symmetric top, A or E state](#symmetric-top-a-or-e-state) | Parallel and perpendicular bands, first-order Coriolis coupling |
+| `linear-singlet` | [Linear molecule, singlet states](#linear-molecule-singlet-states) | Σ, Π, Δ states and bending levels, with e/f doubling |
+| `spherical-top` | [Spherical top (Td), ground state](spherical-tops.md) | Tetrahedral tensor splittings and the pure rotational spectrum |
+| `spherical-top-f2` | [Spherical top (Td), ground state and F2 fundamental](spherical-tops.md) | A triply degenerate fundamental such as CH₄ ν₃ or ν₄ |
 
-The rest of this page covers [several bands](#several-bands), [what is missing](#what-is-missing),
-[old SpecView models](#old-specview-models), [nuclear-spin weights](#nuclear-spin-weights),
-[intensity and line shape](#intensity-and-line-shape), [the fit](#fit),
-[the whole-spectrum fit](#whole-spectrum-fit) and [how the results are checked](#how-the-results-are-checked).
+**Molecules with electron spin**
 
-**Conventions.** The models of nonlinear molecules use the axis order $z = a$, $x = b$, $y = c$
-(representation $I^r$). Constants are in the units chosen on the page: cm⁻¹, MHz or GHz. Below,
-$x = J(J+1)$, $J_\pm = J_x \pm i J_y$ are the ladder operators in the molecule-fixed frame, and
-$[A, B]_+ = AB + BA$. Each model's formula is also written at the top of its Python file.
+| Id | Name in the menu | Use |
+|---|---|---|
+| `spin-rotation` | [Doublet with spin-rotation](#doublet-with-spin-rotation) | Asymmetric-top radicals in Hund's case (b), with a plane of symmetry |
+| `spin-rotation-c1` | [Doublet, no symmetry](#doublet-no-symmetry) | The same without symmetry: all six spin-rotation constants |
+| `coupled-states` | [Two coupled doublet states](#two-coupled-doublet-states) | Two close electronic states mixed by rotation and spin-orbit coupling |
+| `linear-doublet` | [Linear molecule, doublet states](#linear-molecule-doublet-states) | ²Σ, ²Π, ²Δ states with spin-orbit coupling and Λ doubling |
+| `asymmetric-multiplet` | [Asymmetric top, any spin](#asymmetric-top-any-spin) | Triplets and higher multiplicities, with spin-spin coupling |
+| `linear-multiplet` | [Linear molecule, any spin](#linear-molecule-any-spin) | Linear molecules with S ≥ 1, such as O₂ |
+| `symmetric-top-e` | [Symmetric top, doublet E state](#symmetric-top-doublet-e-state) | Methoxy-type ²E radicals |
 
-## Asymmetric top
+**Hyperfine structure**
+
+| Id | Name in the menu | Use |
+|---|---|---|
+| `asymmetric-top-quadrupole` | [Asymmetric top, quadrupole hyperfine](#asymmetric-top-quadrupole-hyperfine) | One quadrupolar nucleus, first order |
+| `asymmetric-top-hyperfine` | [Asymmetric top, hyperfine structure of up to 3 nuclei](molecule-types.md#hyperfine-structure-of-several-nuclei) | Quadrupole, spin-rotation and spin-spin coupling of up to three nuclei |
+| `linear-hyperfine` | [Linear molecule, hyperfine structure of up to 3 nuclei](molecule-types.md#hyperfine-structure-of-several-nuclei) | The same for linear molecules |
+
+**Electric and magnetic fields**
+
+| Id | Name in the menu | Use |
+|---|---|---|
+| `asymmetric-top-field` | [Asymmetric top in an electric or magnetic field](molecule-types.md#stark-and-zeeman-effects) | Stark and rotational Zeeman effect, levels resolved in M |
+| `linear-field` | [Linear molecule (singlet) in an electric or magnetic field](molecule-types.md#stark-and-zeeman-effects) | Σ, Π and Δ states in a field |
+| `linear-doublet-field` | [2-Sigma linear molecule in a magnetic or electric field](molecule-types.md#stark-and-zeeman-effects) | ²Σ molecules up to the Paschen–Back regime |
+
+**Raman and two-photon spectra**
+
+| Id | Name in the menu | Use |
+|---|---|---|
+| `linear-raman` | [Linear molecule, Raman or two-photon](molecule-types.md#raman-and-two-photon-transitions) | O, P, Q, R and S branches of linear molecules |
+| `symmetric-top-raman` | [Symmetric top, Raman or two-photon](molecule-types.md#raman-and-two-photon-transitions) | The same for symmetric tops |
+| `asymmetric-top-raman` | [Asymmetric top, Raman or two-photon](molecule-types.md#raman-and-two-photon-transitions) | The same for asymmetric tops |
+
+**Interacting vibrational states**
+
+| Id | Name in the menu | Use |
+|---|---|---|
+| `linear-polyad` | [Linear molecule, interacting vibrational states](molecule-types.md#rovibrational-polyads) | Up to three states with Fermi and Coriolis coupling, ℓ-type doubling, Herman–Wallis factors |
+| `symmetric-top-polyad` | [Symmetric top, interacting vibrational states](molecule-types.md#rovibrational-polyads) | A and E states with Fermi and Coriolis coupling |
+
+**From a potential-energy curve or surface**
+
+| Id | Name in the menu | Use |
+|---|---|---|
+| `diatomic-morse` | [Diatomic, Morse potential](rovibrational.md#diatomic-molecules) | All bands of a diatomic from $\omega_e$, $\omega_e x_e$ and $B_e$ |
+| `diatomic-dunham` | [Diatomic, Dunham potential expansion](rovibrational.md#diatomic-molecules) | A Dunham polynomial potential |
+| `diatomic-spf` | [Diatomic, Simons–Parr–Finlan expansion](rovibrational.md#diatomic-molecules) | A Simons–Parr–Finlan polynomial potential |
+| `diatomic-emo` | [Diatomic, extended Morse potential](rovibrational.md#diatomic-molecules) | A Morse potential with a variable exponent |
+| `diatomic-lj` | [Diatomic, Lennard-Jones potential](rovibrational.md#diatomic-molecules) | Van der Waals dimers |
+| `triatomic-pes` | [Triatomic, variational from a potential surface](rovibrational.md#triatomic-molecules) | Vibration and rotation of an A–B–C molecule together |
+
+## Conventions
+
+- **Units.** Energy constants are in the units chosen on the page: cm⁻¹, MHz or GHz. Changing the
+  units converts them. Dipole components are in debye. Some constants are whole numbers that choose
+  what is calculated (a spin, a number of states); they have no tick box and are never fitted. A few
+  models have dimensionless or geometric constants (kind "parameter") that are fitted but not
+  converted.
+- **Axes.** The models of nonlinear molecules use the axis order $z = a$, $x = b$, $y = c$
+  (representation $I^r$).
+- **Notation.** Below, $x = J(J+1)$, $J_\pm = J_x \pm i J_y$ are the ladder operators in the
+  molecule-fixed frame, and $[A, B]_+ = AB + BA$ is the anticommutator. Each model's formula is also
+  written at the top of its Python file in `src/specnu/models`.
+- **Labels.** Lines are written upper ← lower, for example `2(1,2) <- 1(0,1)`.
+- **Bands.** In **Electronic** mode a band joins a lower state (**Ground** column) and an upper state
+  (**Excited** column), and the band origin **Te** is added to every line. In **Rotational** mode
+  all lines lie within the lower state.
+
+## Closed-shell molecules
+
+### Asymmetric top
 
 For molecules without electron spin. Name in Python: `asymmetric-top`.
 
@@ -57,7 +143,7 @@ on its own, which also makes the labels $K_a$, $K_c$ exact.
 Levels are written `J(Ka,Kc)`, and lines as upper <- lower: `2(1,2) <- 1(0,1)`. The dipole components
 $\mu_a$, $\mu_b$, $\mu_c$ give a-, b- and c-type lines.
 
-## Asymmetric top, S reduction
+### Asymmetric top, S reduction
 
 The same molecule with Watson's S reduction, the better choice close to the symmetric limit, where
 $\delta_K$ of the A reduction cannot be determined. Name in Python: `asymmetric-top-s`. It has A to DK
@@ -79,7 +165,7 @@ $H$ now couples $K$ to $K \pm 4$ and $K \pm 6$ as well, but still not different 
 labels stay exact. With $d_2 = h_2 = h_3 = 0$ the two reductions agree when $d_1 = -\delta_J$ and
 $h_1 = \phi_J$, which the tests check. Labels and dipoles are as for the asymmetric top.
 
-## Asymmetric top, quadrupole hyperfine
+### Asymmetric top, quadrupole hyperfine
 
 An asymmetric top with one nucleus of spin $I \ge 1$, such as ¹⁴N ($I = 1$) or ³⁵Cl ($I = 3/2$).
 Name in Python: `asymmetric-top-quadrupole`. It has all the constants of the
@@ -119,7 +205,7 @@ They add up to $(2I+1)\,S(J \to J')$, and every level counts $2F+1$ times in the
 so the whole band is as strong as without the nucleus. Levels are written `J(Ka,Kc) F=…`; the level
 table has a column F. Switch the units to MHz: $\chi$ is usually a few MHz.
 
-## Symmetric top, A or E state
+### Symmetric top, A or E state
 
 Closed-shell symmetric tops such as CH₃F or NH₃ without inversion, in a non-degenerate (A) or a
 degenerate (E) vibronic state. Name in Python: `symmetric-top`.
@@ -159,7 +245,39 @@ included. The default is a perpendicular band from an A ground state to an E exc
 **Spin weights.** Levels with $k - l$ not divisible by 3 are E levels. The others are A1 or A2 by
 $p\,(-1)^J$. For three equivalent protons A1 and A2 both have weight 4 and E has weight 2.
 
-## Doublet with spin-rotation
+### Linear molecule, singlet states
+
+For closed-shell linear molecules such as CO, CO₂ or C₃, and their bending levels. Name in Python:
+`linear-singlet`.
+
+| Constant | Meaning |
+|---|---|
+| Lambda | 0, 1, 2 for a Σ, Π, Δ state, or the $l$ of a bending level. Not fitted |
+| minus | 1 for a Σ⁻ state, otherwise 0. Not fitted |
+| B, D, H | Rotational constant and centrifugal distortion |
+| q, qD | Splitting of e and f levels, and its change with J. Not for Σ states |
+
+$$
+E = B x - D x^2 + H x^3 \pm \tfrac{1}{2}\left(q x + q_D x^2\right), \qquad x = J(J+1), \quad + \text{ for } e,\; - \text{ for } f
+$$
+
+Levels are written `J=…e` or `J=…f`. $\mu_a$ is the dipole for $\Delta\Lambda = 0$ and $\mu_b$ the one for
+$\Delta\Lambda = \pm 1$; $\mu_c$ is not used. Add one [band](#several-bands) for each vibrational level.
+
+### Spherical tops
+
+Molecules such as CH₄, SiH₄ and CF₄. Two models, described in full on [their own page](spherical-tops.md):
+
+- `spherical-top`: the ground vibrational state, with the tetrahedral splitting terms $D_t$, $H_{4t}$ and $H_{6t}$.
+  In rotational mode it gives the weak pure-rotation spectrum.
+- `spherical-top-f2`: a triply degenerate (F₂) fundamental such as ν₃ or ν₄, with Coriolis coupling $B\zeta$
+  and the rank-2 tensor terms.
+
+Levels are labelled by $J$, the tetrahedral species $C$ (A1, A2, E, F1, F2) and a counter $n$.
+
+## Molecules with electron spin
+
+### Doublet with spin-rotation
 
 For radicals with one unpaired electron ($S = \tfrac{1}{2}$), in Hund's case (b). Name in Python:
 `spin-rotation`. It has all the constants of the asymmetric top, and:
@@ -191,7 +309,7 @@ SpecView's version leaves out one coupling between neighbouring $N$, which moves
 t-butoxy fit used as a test the shift was up to 0.01 GHz, and the fitted constants agreed within a
 small fraction of their errors.
 
-## Doublet, no symmetry
+### Doublet, no symmetry
 
 For radicals without a plane of symmetry, where all six spin-rotation constants count. Name in
 Python: `spin-rotation-c1`. It has all the constants above, and:
@@ -205,7 +323,7 @@ With ebc, eac, Dz, Dx and D3 all 0 the energies are those of **Doublet with spin
 faster. Without symmetry nothing but the energy order tells $K_a$ and $K_c$ apart, so a few close levels
 can have them exchanged compared with that model.
 
-## Two coupled doublet states
+### Two coupled doublet states
 
 For radicals with two electronic states so close that rotation mixes them, such as alkoxy radicals.
 Name in Python: `coupled-states`. Each state has the constants of a doublet, A to eac. The others are:
@@ -230,26 +348,7 @@ Levels are written `State N(Ka,Kc) J=…`. State 1 is the half of the levels wit
 electronic energy. If spin-orbit coupling and dE are 0, the states cannot be told apart and this
 label means little.
 
-## Linear molecule, singlet states
-
-For closed-shell linear molecules such as CO, CO₂ or C₃, and their bending levels. Name in Python:
-`linear-singlet`.
-
-| Constant | Meaning |
-|---|---|
-| Lambda | 0, 1, 2 for a Σ, Π, Δ state, or the $l$ of a bending level. Not fitted |
-| minus | 1 for a Σ⁻ state, otherwise 0. Not fitted |
-| B, D, H | Rotational constant and centrifugal distortion |
-| q, qD | Splitting of e and f levels, and its change with J. Not for Σ states |
-
-$$
-E = B x - D x^2 + H x^3 \pm \tfrac{1}{2}\left(q x + q_D x^2\right), \qquad x = J(J+1), \quad + \text{ for } e,\; - \text{ for } f
-$$
-
-Levels are written `J=…e` or `J=…f`. $\mu_a$ is the dipole for $\Delta\Lambda = 0$ and $\mu_b$ the one for
-$\Delta\Lambda = \pm 1$; $\mu_c$ is not used. Add one [band](#several-bands) for each vibrational level.
-
-## Linear molecule, doublet states
+### Linear molecule, doublet states
 
 For linear radicals such as OH or NO. Name in Python: `linear-doublet`.
 
@@ -270,7 +369,7 @@ $N^2$ contains $\Lambda^2$, so programs that use $N^2 - \Lambda^2$ give a slight
 Levels are written `N e J=…` or `N f J=…`. $\mu_a$ is the dipole for $\Delta\Lambda = 0$ and $\mu_b$ the
 one for $\Delta\Lambda = \pm 1$; $\mu_c$ is not used.
 
-## Asymmetric top, any spin
+### Asymmetric top, any spin
 
 For triplet states and higher spins. Name in Python: `asymmetric-multiplet`. It has the constants of
 **Doublet, no symmetry** except Dz, Dx and D3, and:
@@ -286,7 +385,7 @@ $$
 
 Lines need the same multiplicity in both states.
 
-## Linear molecule, any spin
+### Linear molecule, any spin
 
 For triplets such as O₂, and higher spins. Name in Python: `linear-multiplet`. It has the constants of
 **Linear molecule, doublet states**, and:
@@ -306,7 +405,7 @@ $$
 
 Programs differ in how they define $\lambda_D$. specnu uses the anticommutator shown.
 
-## Symmetric top, doublet E state
+### Symmetric top, doublet E state
 
 For radicals with threefold symmetry in a degenerate state, such as methoxy CH₃O. Name in Python:
 `symmetric-top-e`.
@@ -337,17 +436,67 @@ $e_{2a}$, $e_{2b}$) and some of fourth order ($h_{1N}$ to $h_4$), is at the top 
 [`multiplet.py`](../models/multiplet.py). Vibronic levels themselves are not calculated: specnu has no
 Jahn-Teller program (SOCJT). Levels are written `N=… K=… Sym J=…` with the symmetry A1, A2 or E.
 
-## Several bands
+## Features common to all models
+
+### Intensity and line shape
+
+Intensities are absorption line strengths in cm/molecule, with the dipole in debye:
+
+$$
+S = \frac{8\pi^3}{3hc}\,\nu\,\left|\mu\right|^2 \frac{\exp(-E''/kT) - \exp(-E'/kT)}{Q}, \qquad Q = \sum_\text{levels} g\,(2J+1)\,\exp(-E/kT)
+$$
+
+$|\mu|^2$ is the line strength in D², summed over the $M$ components of both levels, and $g$ the
+nuclear-spin weight.
+
+- Q is summed over the calculated rotational levels, so J max must be high enough.
+- Electronic and vibrational factors are not included. Compare relative
+  intensities, unless you put them into the dipole.
+- a- and b-type amplitudes add before squaring, so the relative sign of µa and µb can matter.
+- Each line is a Voigt profile of unit area with the given half widths. The Doppler width is the same for all
+  lines. The Lorentz half width can depend on J′, the J of the upper level:
+
+  $$
+  \gamma_L = \gamma_0 + \gamma_1 J' + \gamma_2 J'(J'+1)
+  $$
+
+  with $\gamma_0$ the field **Lorentz HWHM**, $\gamma_1$ **Lorentz × J′** and $\gamma_2$
+  **Lorentz × J′(J′+1)**. This describes, for instance, predissociation that gets faster with rotation. Values below 0 count as 0.
+- **Saturation.** With $G$ = saturation × (line strength in D²)/(number of $M$ components of the lower
+  level), the Lorentz half width grows by $\sqrt{1+G}$ and the area drops by $\sqrt{1+G}$. This is the steady state of a
+  two-level system, so strong lines get broad and flat. If other effects limit the signal, such as optical pumping
+  between M components, treat the number as empirical.
+
+### Nuclear-spin weights
+
+Equivalent nuclei make some levels more populated than others. Each model with symmetry sorts its levels into
+classes, and each class has a weight, 1 at the start:
+
+| Models | Classes |
+|---|---|
+| Asymmetric tops (both reductions, hyperfine, field and Raman versions), Doublet with spin-rotation | Ka and Kc even or odd: ee, eo, oe, oo |
+| Symmetric top, A or E state; Symmetric top, Raman | A1, A2 and E levels |
+| Symmetric top, doublet E state | A1 and A2 levels, E levels |
+| Spherical tops | A, E and F levels; set to the CH₄ values 5 : 2 : 3 when the model is chosen |
+| Linear molecules (singlet, doublet, any spin, field, polyad) | Total parity + and − |
+| Linear molecule, hyperfine and Raman; diatomic models from a potential | Even and odd J |
+| Triatomic from a potential | Symmetric or antisymmetric under exchange of the end atoms |
+| Doublet, no symmetry; Two coupled doublet states; Asymmetric top, any spin; Symmetric top polyad | None: without symmetry no level has a class |
+
+The weight multiplies the population of the lower level, also in Q. Doubling all weights changes
+nothing. [Examples](guide.md#set-nuclear-spin-weights) are in the guide.
+
+### Several bands
 
 Up to 50 bands, each with its own model and constants, are added to one spectrum. The intensity of a line is
 multiplied by
 
 $$
-w\,\exp(-E_	ext{band}/kT)\,rac{Q_	ext{band}}{Q_	ext{species}}
+w\,\exp(-E_\text{band}/kT)\,\frac{Q_\text{band}}{Q_\text{species}}
 $$
 
-where $w$ is the band's weight, $E_	ext{band}$ its energy, $Q_	ext{band}$ the partition function of its
-own lower state and $Q_	ext{species}$ the sum of $\exp(-E/kT)\,Q$ over all different lower states of its
+where $w$ is the band's weight, $E_\text{band}$ its energy, $Q_\text{band}$ the partition function of its
+own lower state and $Q_\text{species}$ the sum of $\exp(-E/kT)\,Q$ over all different lower states of its
 species. Bands whose lower states are the
 same in every constant, energy and spin weight count once in this sum. So two bands from one ground state
 do not halve each other, while a hot band takes population from the cold one.
@@ -360,17 +509,17 @@ states** for that.
 
 ## What is missing
 
-- **SOCJT** and other vibronic calculations, left out on purpose.
-- **Hyperfine structure** of more than one nucleus, of radicals, and magnetic hyperfine coupling.
-  One quadrupolar nucleus in a closed-shell asymmetric top is [included](#asymmetric-top-quadrupole-hyperfine).
-- **Internal rotation** (torsion) beyond Dz, Dx and D3.
-- Perpendicular bands between two E states of a symmetric top, and $l$-type doubling.
-- Coupling between more than two electronic states, or between bands.
+- **SOCJT** and other vibronic (Jahn–Teller) calculations, left out on purpose.
+- **Magnetic hyperfine structure of radicals** (Fermi contact and dipolar terms), and hyperfine
+  structure in an external field.
+- **Internal rotation** (torsion) beyond the terms Dz, Dx and D3.
+- Perpendicular bands between two E states of a symmetric top.
+- Coupling between more than two electronic states, and between different bands.
 - Dispersion line shapes, line mixing, Dicke narrowing, and pressure broadening that depends on Ka.
 - More than 20 parameters in one whole-spectrum fit.
 
-No quantum-chemistry program is needed. Calculated constants from one are good starting values: type
-them in, and use their expected error as search bounds.
+Electronic-structure calculations for starting constants are available in specnu itself: see
+[Ab initio calculations](abinitio.md).
 
 ## Old SpecView models
 
@@ -400,84 +549,7 @@ difference is. Known mistakes of the old programs:
 - **Linear** models: the sign of gamma is wrong in part of the levels, and so is the Λ doubling.
 - **Linear singlets**: intensities were multiplied by 2J′+1 once too often. Positions are right.
 
-Details are in [the notes for developers](../../../docs/agents/08-reference-models.md).
-
-## Nuclear-spin weights
-
-Equivalent nuclei make some levels more populated than others. Each model with symmetry sorts its levels into
-classes, and each class has a weight, 1 at the start:
-
-| Model | Classes |
-|---|---|
-| Asymmetric top (both reductions and with quadrupole), Doublet with spin-rotation | Ka and Kc even or odd: ee, eo, oe, oo |
-| Symmetric top, A or E state | A1, A2 and E levels |
-| Linear molecules, singlet states too | Total parity + and − |
-| Symmetric top, doublet E state | A1 and A2 levels, E levels |
-| The other models | None: without symmetry no level has a class |
-
-The weight multiplies the population of the lower level, also in Q. Doubling all weights changes
-nothing. [Examples](guide.md#set-nuclear-spin-weights) are in the guide.
-
-## Intensity and line shape
-
-Intensities are absorption line strengths in cm/molecule, with the dipole in debye:
-
-$$
-S = \frac{8\pi^3}{3hc}\,\nu\,\left|\mu\right|^2 \frac{\exp(-E''/kT) - \exp(-E'/kT)}{Q}, \qquad Q = \sum_\text{levels} g\,(2J+1)\,\exp(-E/kT)
-$$
-
-$|\mu|^2$ is the line strength in D², summed over the $M$ components of both levels, and $g$ the
-nuclear-spin weight.
-
-- Q is summed over the calculated rotational levels, so J max must be high enough.
-- Electronic and vibrational factors are not included. Compare relative
-  intensities, unless you put them into the dipole.
-- a- and b-type amplitudes add before squaring, so the relative sign of µa and µb can matter.
-- Each line is a Voigt profile of unit area with the given half widths. The Doppler width is the same for all
-  lines. The Lorentz half width can depend on J′, the J of the upper level:
-
-  $$
-  \gamma_L = \gamma_0 + \gamma_1 J' + \gamma_2 J'(J'+1)
-  $$
-
-  with $\gamma_0$ the field **Lorentz HWHM**, $\gamma_1$ **Lorentz × J′** and $\gamma_2$
-  **Lorentz × J′(J′+1)**. This describes, for instance, predissociation that gets faster with rotation. Values below 0 count as 0.
-- **Saturation.** With $G$ = saturation × (line strength in D²)/(number of $M$ components of the lower
-  level), the Lorentz half width grows by $\sqrt{1+G}$ and the area drops by $\sqrt{1+G}$. This is the steady state of a
-  two-level system, so strong lines get broad and flat. If other effects limit the signal, such as optical pumping
-  between M components, treat the number as empirical.
-
-## Fit
-
-The fit minimises $\sum_i w_i\,(\nu_i^\text{obs} - \nu_i^\text{calc})^2$ over the active assignments.
-Quoted errors are one standard deviation, scaled by $\sqrt{\sum_i w_i r_i^2/(n-p)}$ for $n$ lines and
-$p$ constants. SpecView divides by
-n, so its errors are slightly smaller.
-
-**Level tracking.** An assignment belongs to a level, not to its name. When constants change, two levels
-can come close and exchange their names. Between two steps of the fit, specnu finds each level again by
-the overlap of its wave function with the old one. If names changed, the result says so.
-
-## Whole-spectrum fit
-
-- **Parameters.** All constants, Te, temperature, line widths, saturation, dipoles of every state, spin weights,
-  and weight and energy of a band: at most 20 at once. The overall height is always free, so one dipole
-  or weight must stay fixed.
-- **Search.** 30,000 trial spectra at most, by differential evolution on four islands. The loss is the
-  debiased, unbalanced Sinkhorn divergence with the distance |ν − ν′| as cost, or the Wasserstein-1
-  distance. Its blur shrinks from broad to about one line width. Te is found by correlation.
-- **Refinement.** Least squares on smoothed spectra with less and less smoothing. Height and baseline are not
-  searched: the best height is calculated for every trial.
-- **Automatic assignment** compares peaks of the calculated spectrum with peaks of the measured one. A peak
-  counts if one line makes up at least 60 % of it; the shift by its neighbours is calculated and corrected. Each
-  match gets a probability from its residual, and only those above 0.9 are kept. If the constants
-  fitted to the lines describe the whole spectrum clearly worse than a fit to the spectrum does, the
-  latter are used and specnu tells you.
-- **Errors.** Nested sampling (one ellipsoid, 300 live points) around each good solution. The noise is
-  unknown and integrated out. Neighbouring points that are not independent count less.
-- **Limits.** The errors describe the noise. They do not cover a wrong model or lines of another
-  molecule. The search can miss the best solution if many constants have wide bounds; a second seed is a
-  cheap test.
+The details are in the design notes, [`docs/agents/08-reference-models.md`](../../../docs/agents/08-reference-models.md).
 
 ## How the results are checked
 
